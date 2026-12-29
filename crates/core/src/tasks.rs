@@ -331,6 +331,11 @@ pub fn media_app(source: &str, apps: &[(&str, &str)]) -> Option<usize> {
     apps.iter().filter(|a| of_source(a)).all(|a| a.1.eq_ignore_ascii_case(apps[first].1)).then_some(first)
 }
 
+/// Whether two paths are those of the same program. Windows writes the same one with other capitals from time to time, and to it
+/// they make no difference in any alphabet.
+pub fn same_program(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || !a.is_ascii() && a.to_lowercase() == b.to_lowercase()
+}
 /// Which program in the mixer is the one that plays? `apps` are (id, program), `place` the folder of its package. When more
 /// than one could be meant it is none, rather than turning down the wrong one.
 pub fn media_audio<'a>(source: &str, mixer: impl Iterator<Item = &'a str>, apps: impl Iterator<Item = (&'a str, &'a str)> + Clone, place: &str) -> Option<&'a str> {
@@ -342,7 +347,7 @@ pub fn media_audio<'a>(source: &str, mixer: impl Iterator<Item = &'a str>, apps:
     let inside = |exe: &str| !place.is_empty() && exe.split_at_checked(place.len()).is_some_and(|(dir, rest)| dir.eq_ignore_ascii_case(place) && rest.starts_with('\\'));
     let mut all = mixer
         .filter(|exe| !exe.is_empty())
-        .filter(|exe| same(exe) || file && exe.rsplit('\\').next().is_some_and(same) || apps.clone().any(|(id, program)| same(id) && exe.eq_ignore_ascii_case(program)) || inside(exe));
+        .filter(|exe| same(exe) || file && exe.rsplit('\\').next().is_some_and(same) || apps.clone().any(|(id, program)| same(id) && same_program(exe, program)) || inside(exe));
     let first = all.next()?;
     all.next().is_none().then_some(first)
 }
@@ -768,6 +773,11 @@ mod tests {
         assert_eq!(media_app("", &[("a", "")]), None);
         assert_eq!(media_app("Spotify.exe", &[spotify, ("Shortcut", spotify.1)]), Some(0));
         assert_eq!(media_app("Spotify.exe", &[spotify, ("Copy", r"D:\Old\Spotify.exe")]), None);
+    }
+    #[test]
+    fn capitals_make_no_other_program() {
+        assert!(same_program(r"C:\Apps\Player.exe", r"c:\apps\PLAYER.EXE") && same_program(r"C:\Users\Łukasz\Ü.exe", r"c:\users\łukasz\ü.EXE"));
+        assert!(same_program("", "") && !same_program(r"C:\Apps\Player.exe", r"D:\Apps\Player.exe") && !same_program("", r"C:\Ü.exe"));
     }
     #[test]
     fn only_the_volume_of_the_player_itself() {
