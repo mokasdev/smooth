@@ -32,7 +32,7 @@ pub struct Ask {
 
 /// Each data folder has its own.
 fn name() -> String {
-    format!(r"\\.\pipe\Smooth-{:016x}", crate::guard::data_id())
+    format!(r"\\.\pipe\Mokabar-{:016x}", crate::guard::data_id())
 }
 pub fn serve(link: &Link) -> pipe::Server {
     let link = Mutex::new(link.clone());
@@ -40,12 +40,12 @@ pub fn serve(link: &Link) -> pipe::Server {
         api::answer(line, &mut |method, params| {
             let (back, answer) = sync_channel(1);
             let settled = Arc::new(AtomicBool::new(false));
-            link.lock().map_err(|_| "Smooth is ending")?.send(Msg::Api(Ask { method, params, back, settled: settled.clone() }));
+            link.lock().map_err(|_| "Mokabar is ending")?.send(Msg::Api(Ask { method, params, back, settled: settled.clone() }));
             match answer.recv_timeout(Duration::from_secs(10)) {
                 Ok(r) => r,
-                Err(_) if !settled.swap(true, SeqCst) => Err("Smooth is busy; nothing was done".into()),
+                Err(_) if !settled.swap(true, SeqCst) => Err("Mokabar is busy; nothing was done".into()),
                 // It has begun, so there will be an answer.
-                Err(_) => answer.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("Smooth has begun, but does not answer".into())),
+                Err(_) => answer.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("Mokabar has begun, but does not answer".into())),
             }
         })
     })
@@ -55,8 +55,8 @@ pub fn serve(link: &Link) -> pipe::Server {
 
 fn ask(m: &Method, params: &Value) -> Result<Value, String> {
     let line = pipe::ask(&name(), &api::ask(m.name, params), Duration::from_secs(30)).map_err(|e| match e.kind() {
-        std::io::ErrorKind::TimedOut => "Smooth does not answer",
-        _ => "Smooth is not running, or does not let other programs in (Settings, Privacy)",
+        std::io::ErrorKind::TimedOut => "Mokabar does not answer",
+        _ => "Mokabar is not running, or does not let other programs in (Settings, Privacy)",
     })?;
     api::answered(&line)
 }
@@ -157,7 +157,7 @@ impl App {
         }
         let c = &self.st.cfg.api;
         let r = if !c.on {
-            Err("Smooth does not let other programs in (Settings, Privacy)".into())
+            Err("Mokabar does not let other programs in (Settings, Privacy)".into())
         } else if a.method.private && !c.private {
             Err(format!("{} needs the permission for private things (Settings, Privacy)", a.method.name))
         } else {
@@ -424,7 +424,7 @@ impl App {
 
             "notifications_list" => {
                 if !self.st.cfg.reads_notifications() {
-                    return Err("nothing in the settings needs notifications, so Smooth does not read them".into());
+                    return Err("nothing in the settings needs notifications, so Mokabar does not read them".into());
                 }
                 let v = self.st.notes.iter().take(p.limit());
                 Ok(v.map(|n| {

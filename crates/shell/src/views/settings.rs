@@ -1489,7 +1489,7 @@ fn privacy(l: &mut List) {
     if cfg.api.on {
         l.toggle(tr("Private things too"), tr("Copied things, notifications, window titles and screen time"), cfg.api.private, |c| c.api.private ^= true);
         if let Ok(exe) = std::env::current_exe() {
-            l.button("Claude Code", tr("A command that connects it to Smooth"), tr("Copy"), Act::Copy(format!("claude mcp add smooth -- \"{}\" --mcp", exe.display())));
+            l.button("Claude Code", tr("A command that connects it to Smooth"), tr("Copy"), Act::Copy(format!("claude mcp add mokabar -- \"{}\" --mcp", exe.display())));
         }
     }
     l.section(tr("What goes online"));
