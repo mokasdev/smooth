@@ -758,6 +758,7 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
+                self.st.chosen = true;
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
@@ -1427,7 +1428,7 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
-                (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
+                (self.st.results, self.st.selected, self.st.chosen) = (crate::search::results(&self.st, self.st.draft(f)), 0, false);
                 self.reveal = true;
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
@@ -1538,7 +1539,7 @@ impl App {
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len();
                 if n > 0 {
-                    self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
+                    (self.st.selected, self.st.chosen) = ((self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n, true);
                     self.reveal = true;
                     self.dirty |= topic::SEARCH;
                 }
@@ -1719,6 +1720,7 @@ impl App {
         if self.st.field.is_some() && self.st.field != self.home_field() {
             self.set_field(None);
         }
+        self.st.chosen = true;
         self.show_focus(Some((self.screens[n].input, slot, p)));
     }
     pub fn show_focus(&mut self, f: Option<(isize, Slot, Place)>) {

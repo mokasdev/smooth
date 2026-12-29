@@ -792,6 +792,8 @@ pub struct State {
     pub sort: Sort,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
+    /// Somebody has moved or clicked among the results since the words of the search changed.
+    pub chosen: bool,
     /// What is selected in that list has all the room.
     pub peek: bool,
     /// Whether Windows can read words in pictures; asked when it first matters.
@@ -998,6 +1000,7 @@ impl State {
             clips: vec![],
             sort: Sort::All,
             selected: 0,
+            chosen: false,
             peek: false,
             reads: None,
             screen_day: 0,
