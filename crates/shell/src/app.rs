@@ -293,6 +293,8 @@ pub struct App {
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     raw_walls: HashMap<isize, Rc<Bitmap>>,
+    /// While Wallpaper Engine is followed.
+    engine: Option<os::files::Watch>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// The files with limits of one's own.
@@ -514,6 +516,7 @@ impl App {
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             raw_walls: HashMap::new(),
+            engine: None,
             used_up: HashMap::new(),
             sources: vec![],
             agents: Default::default(),
@@ -628,7 +631,7 @@ impl App {
         a.watch_sources();
         a.refresh_apps();
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
-        os::wallpaper_engine::watch(a.link.post(|()| Msg::DesktopChanged));
+        a.watch_engine();
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -2255,7 +2258,7 @@ impl App {
         // The accent colour needs the main screen only.
         let n = if glass || raw || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
         let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-        jobs::wallpaper(&self.link, v, glass, raw);
+        jobs::wallpaper(&self.link, v, glass, raw, self.st.cfg.bar.wallpaper_engine);
     }
 
     /// The screens that get a bar. Notes on the way which ones there are to choose from.
@@ -3952,12 +3955,17 @@ impl App {
             self.wallpaper();
         }
         if was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+            self.watch_engine();
             self.wallpaper();
             jobs::wallpapers(&self.link, now.bar.wallpaper_engine);
         }
         self.dirty = topic::ALL;
     }
 
+    /// Wallpaper Engine is only followed while that is wanted.
+    fn watch_engine(&mut self) {
+        self.engine = if self.st.cfg.bar.wallpaper_engine { os::wallpaper_engine::watch(self.link.post(|()| Msg::DesktopChanged)) } else { None };
+    }
     fn watch_sources(&mut self) {
         let files: Vec<&String> = self.st.cfg.ai.sources.iter().filter(|s| !s.starts_with("https://")).collect();
         self.sources.retain(|w| files.contains(&&w.0));

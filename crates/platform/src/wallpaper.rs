@@ -30,12 +30,13 @@ pub enum Picture {
     File(String),
     Colour(u8, u8, u8),
 }
-pub fn current(x: i32, y: i32) -> Picture {
+/// `engine`: that of Wallpaper Engine counts, which means a look at the programs that run and at its settings.
+pub fn current(x: i32, y: i32, engine: bool) -> Picture {
     let read = || -> Result<Picture> {
         unsafe {
             let d = desktop()?;
             let mon = monitor(&d, x, y);
-            if let Some(m) = &mon {
+            if let Some(m) = mon.as_ref().filter(|_| engine) {
                 if let Some(we) = crate::wallpaper_engine::active(&m.to_string()) {
                     if std::path::Path::new(&we).is_file() {
                         return Ok(Picture::File(we));
@@ -544,7 +545,7 @@ pub fn active_all() -> Vec<String> {
 /// Pictures and Wallpaper Engine projects to choose from, as `(path, label)`.
 pub fn choices_named(max_engine: usize, max_windows: usize) -> Vec<(String, String)> {
     let mut out = crate::wallpaper_engine::choices(max_engine);
-    for p in choices(max_windows) {
+    for p in choices(max_windows, true) {
         let label = crate::util::file_stem(&p);
         if !out.iter().any(|(x, _)| smooth_core::wallpaper_engine::same_path(x, &p)) {
             out.push((p, label));
@@ -561,9 +562,9 @@ pub fn choices_named(max_engine: usize, max_windows: usize) -> Vec<(String, Stri
 }
 
 /// Pictures to choose from: next to the current one, in Pictures\Wallpapers, and the ones that come with Windows.
-pub fn choices(max: usize) -> Vec<String> {
+pub fn choices(max: usize, engine: bool) -> Vec<String> {
     let mut dirs = vec![];
-    if let Picture::File(f) = current(0, 0) {
+    if let Picture::File(f) = current(0, 0, engine) {
         dirs.extend(std::path::Path::new(&f).parent().filter(|p| !p.ends_with("Themes")).map(|p| p.to_path_buf()));
     }
     if let Some(h) = std::env::var_os("USERPROFILE") {

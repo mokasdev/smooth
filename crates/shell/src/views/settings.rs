@@ -875,7 +875,8 @@ fn islands(l: &mut List) {
         if i == Island::Desktops && now.is_some() {
             l.pick(tr("On the desktops island"), "", picks!(cfg.bar.desktops, bar.desktops; tr("Dots") => Desks::Dots, tr("Numbers") => Desks::Numbers));
         }
-        if i == Island::Wallpaper && now.is_some() {
+        // Without that island too: the colours of the glass come from its picture as well.
+        if i == Island::Wallpaper {
             l.toggle("Wallpaper Engine", tr("Show Wallpaper Engine projects in the Wallpaper menu"), cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
         }
     }

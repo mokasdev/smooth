@@ -3,6 +3,7 @@ mod everything;
 pub use everything::search as everything;
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use windows::core::*;
 use windows::Storage::Search::*;
@@ -21,15 +22,21 @@ impl Drop for Watch {
     }
 }
 /// Reports whenever something in a folder is written, renamed or deleted; sleeps in between.
-pub fn watch(dir: &std::path::Path, mut post: impl FnMut() + Send + 'static) -> Option<Watch> {
+pub fn watch(dir: &Path, mut post: impl FnMut() + Send + 'static) -> Option<Watch> {
+    let dir = dir.to_path_buf();
+    watch_found(move || Some(dir), move |_| post())
+}
+/// The same for a folder that has to be looked for first, which may take a while.
+pub fn watch_found(find: impl FnOnce() -> Option<PathBuf> + Send + 'static, mut post: impl FnMut(&Path) + Send + 'static) -> Option<Watch> {
     let end = Arc::new(unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None).ok()?.0) });
-    let (dir, kept) = (HSTRING::from(dir.as_os_str()), Watch(end.clone()));
+    let kept = Watch(end.clone());
     crate::util::thread("files-watch", move || unsafe {
-        let Ok(h) = FindFirstChangeNotificationW(&dir, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
+        let Some(dir) = find() else { return };
+        let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
         while WaitForMultipleObjects(&[HANDLE(end.as_raw_handle()), h], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1 {
             // Asked for again first, so that nothing is missed in between.
             let more = FindNextChangeNotification(h).is_ok();
-            post();
+            post(&dir);
             if !more {
                 break;
             }

@@ -445,7 +445,7 @@ pub fn wallpapers(link: &Link, include_engine: bool) {
     let link = link.clone();
     thread("wallpapers", move || {
         if !include_engine {
-            let list = os::wallpaper::choices(60).into_iter().map(|p| {
+            let list = os::wallpaper::choices(60, false).into_iter().map(|p| {
                 let label = os::util::file_stem(&p);
                 (p, label)
             });
@@ -1147,14 +1147,14 @@ fn glass_loop(link: &Link) {
     }
 }
 
-/// `screens`: all with a bar, the main one first, as id, x, y, width, height. `blur`: whether the glass needs pictures too. `raw`: whether Liquid Glass needs full-res wallpaper pixels.
-pub fn wallpaper(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>, blur: bool, raw: bool) {
+/// `screens`: all with a bar, the main one first, as id, x, y, width, height. `blur`: whether the glass needs pictures too. `raw`: whether Liquid Glass needs full-res wallpaper pixels. `engine`: whether Wallpaper Engine is asked.
+pub fn wallpaper(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>, blur: bool, raw: bool, engine: bool) {
     let link = link.clone();
     let turn = LOOK.fetch_add(1, SeqCst) + 1;
     thread("wallpaper", move || {
         let (mut small, mut accent, mut blurred, mut full) = (vec![], None, vec![], vec![]);
         for (id, x, y, w, h) in screens {
-            let now = os::wallpaper::current(x + w / 2, y + h / 2);
+            let now = os::wallpaper::current(x + w / 2, y + h / 2, engine);
             let k = SMALL / w.max(h).max(1) as f32;
             let p = os::wallpaper::pixels(&now, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
             if small.is_empty() {

@@ -150,14 +150,14 @@ fn main() {
                 }
             }
             "wall" => {
-                let p = wallpaper::current(100, 100);
+                let p = wallpaper::current(100, 100, true);
                 if let wallpaper::Picture::File(f) = &p {
                     println!("{f}");
                 }
                 let mut x = wallpaper::pixels(&p, 320, 180);
                 println!("accent {:?}", smooth_core::color::accent(&x.rgba()).map(|c| c.hex()));
                 x.blur(8);
-                println!("{} choices", wallpaper::choices(60).len());
+                println!("{} choices", wallpaper::choices(60, true).len());
             }
             "web" => println!("{:?}", web::get("https://api.open-meteo.com/v1/forecast?latitude=52&longitude=21&current=temperature_2m").map(|t| t.len())),
             "privacy" => {

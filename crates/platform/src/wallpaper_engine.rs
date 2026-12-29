@@ -1,6 +1,7 @@
 //! Integration with Wallpaper Engine: live detection, active preview per monitor,
 //! listing Workshop/local projects, switching via `-control openWallpaper`, and watching `config.json`.
 use crate::apps::steam_libs;
+use crate::files::Watch;
 use crate::util::{process_path, reg_text};
 use crate::Post;
 use smooth_core::wallpaper_engine as core;
@@ -8,12 +9,9 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::WaitForSingleObject;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WORKSHOP_APP_ID: &str = "431960";
@@ -317,35 +315,18 @@ pub fn choices(max: usize) -> Vec<(String, String)> {
     out
 }
 
-/// Watches Wallpaper Engine's `config.json` and calls `post` when the selected wallpapers change.
-/// Sleeps on a kernel handle when idle; exits immediately if Wallpaper Engine is not installed.
-pub fn watch(post: Post<()>) {
-    crate::util::thread("we-watch", move || {
-        let Some(inst) = find_install() else { return };
-        let cfg_path = inst.dir.join("config.json");
-        let user = username();
-        let fingerprint = || std::fs::read_to_string(&cfg_path).ok().and_then(|t| core::selected_fingerprint(&t, &user));
-        let mut last = fingerprint();
-        let h = unsafe { FindFirstChangeNotificationW(&HSTRING::from(inst.dir.to_string_lossy().as_ref()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) };
-        let Ok(h) = h else { return };
-        loop {
-            let r = unsafe { WaitForSingleObject(h, u32::MAX) };
-            if r != WAIT_OBJECT_0 {
-                break;
-            }
-            // Let Wallpaper Engine finish flushing config.json before reading it.
-            std::thread::sleep(Duration::from_millis(150));
-            let now = fingerprint();
-            if now != last {
-                last = now;
-                post(());
-            }
-            if unsafe { FindNextChangeNotification(h) }.is_err() {
-                break;
-            }
+/// Watches Wallpaper Engine's `config.json` for as long as the result is kept, and calls `post` when the selected
+/// wallpapers change. Sleeps when idle; ends at once if Wallpaper Engine is not installed.
+pub fn watch(post: Post<()>) -> Option<Watch> {
+    let (user, mut last) = (username(), None);
+    let changed = move |dir: &Path| {
+        // Let Wallpaper Engine finish flushing config.json before reading it.
+        std::thread::sleep(Duration::from_millis(150));
+        let now = std::fs::read_to_string(dir.join("config.json")).ok().and_then(|t| core::selected_fingerprint(&t, &user));
+        if now != last {
+            last = now;
+            post(());
         }
-        unsafe {
-            let _ = FindCloseChangeNotification(h);
-        }
-    });
+    };
+    crate::files::watch_found(|| Some(find_install()?.dir), changed)
 }
