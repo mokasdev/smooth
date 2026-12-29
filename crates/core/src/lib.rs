@@ -31,6 +31,7 @@ pub mod logon;
 pub mod looks;
 pub mod lyrics;
 pub mod night;
+pub mod phone;
 pub mod presence;
 pub mod qr;
 pub mod quick_link;

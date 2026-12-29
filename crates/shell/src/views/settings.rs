@@ -471,6 +471,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.pinned",
             "search.most_used",
             "search.recent",
+            "search.phone_link",
             "search.places",
             "search.all_apps",
             "search.apps_as",
@@ -1119,6 +1120,7 @@ fn search(l: &mut List) {
     }
     l.toggle(tr("Show most used apps"), tr("By screen time in the last 7 days, without the pinned ones"), cfg.search.most_used, |c| c.search.most_used ^= true);
     l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+    l.toggle(tr("Phone Link"), tr("Show phone companion beside Start"), cfg.search.phone_link, |c| c.search.phone_link ^= true);
     l.toggle(tr("Folders beside the power button"), tr("Documents, downloads and pictures"), cfg.search.places, |c| c.search.places ^= true);
     l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
     if cfg.search.all_apps {
