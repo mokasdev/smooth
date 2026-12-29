@@ -1,10 +1,15 @@
 //! Batteries of wireless devices that Windows knows nothing about: their receivers answer when asked.
 //!
-//! Only products in `RECEIVERS` are ever opened, and they are only asked for their state.
+//! Only products in `PRODUCTS`, and the receivers of Logitech, are ever opened, and they are only asked for their state.
+mod logitech;
+mod makers;
+
 use crate::drives::property;
-use crate::util::utf16;
+use crate::util::{text, utf16};
 use smooth_core::bluetooth::DeviceKind;
-use smooth_core::devices::{compx, readings, ultimate2, Answer, Reading, Socket};
+use smooth_core::devices::{compx, readings, ultimate2, Answer, Pace, Reading, Socket};
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
@@ -12,6 +17,7 @@ use windows::Win32::Devices::HumanInterfaceDevice::*;
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPKEY_Device_LocationPaths};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -22,14 +28,43 @@ struct Product {
     /// Vendor and product, as they stand in the path of the device.
     receivers: &'static [&'static str],
     cables: &'static [&'static str],
-    /// The usage page and the usage of the part that answers, and the least length of its reports.
+    /// The usage page and the usage of the part that answers.
     talks: &'static [(u16, u16)],
-    least: u16,
-    /// What it says, and whether it is the device itself on its cable.
-    ask: fn(&Hid) -> (Answer, bool),
+    way: Way,
+    /// Minutes between two questions, once it has told its level.
+    every: i64,
+    /// `None` if nothing comes back.
+    ask: fn(&Hid) -> Option<Said>,
 }
 
-const RECEIVERS: &[Product] = &[
+/// How a part is spoken to, and the least length of its reports.
+#[derive(Clone, Copy)]
+enum Way {
+    /// It is written to and answers.
+    Ask(u16),
+    /// It is never written to, for it tells by itself.
+    Listen(u16),
+    /// Question and answer lie in one place. Windows lets nobody read from a mouse, but this needs no right to.
+    Feature(u16),
+}
+
+/// What came of asking once.
+#[derive(Clone, Default)]
+struct Said {
+    /// `None` if there is nothing to list: it is something else, or does not tell.
+    answer: Option<Answer>,
+    /// Whether it is the device itself on its cable.
+    wired: bool,
+    /// A name of its own, the same on its cable and over the air.
+    own: Option<String>,
+}
+impl From<Answer> for Said {
+    fn from(a: Answer) -> Said {
+        Said { answer: Some(a), ..Default::default() }
+    }
+}
+
+const PRODUCTS: &[Product] = &[
     Product {
         id: "vxe-r1",
         name: "VXE Dragonfly R1",
@@ -37,7 +72,8 @@ const RECEIVERS: &[Product] = &[
         receivers: &["vid_3554&pid_f58a"],
         cables: &["vid_3554&pid_f58c", "vid_373b&pid_1272"],
         talks: &[(0xff02, 2)],
-        least: 17,
+        way: Way::Ask(17),
+        every: 1,
         ask: compx_mouse,
     },
     Product {
@@ -47,37 +83,204 @@ const RECEIVERS: &[Product] = &[
         receivers: &["vid_2dc8&pid_310b", "vid_2dc8&pid_6013"],
         cables: &["vid_2dc8&pid_6012"],
         talks: &[(0xff7a, 1), (0xffa0, 1)],
-        least: 64,
+        way: Way::Ask(64),
+        every: 1,
         ask: ultimate2_pad,
+    },
+    Product {
+        id: "dualsense",
+        name: "DualSense",
+        kind: DeviceKind::Gamepad,
+        receivers: &["vid&0002054c_pid&0ce6"],
+        cables: &["vid_054c&pid_0ce6"],
+        talks: &[(1, 5)],
+        way: Way::Listen(64),
+        every: 1,
+        ask: makers::dualsense,
+    },
+    Product {
+        id: "dualsense-edge",
+        name: "DualSense Edge",
+        kind: DeviceKind::Gamepad,
+        receivers: &["vid&0002054c_pid&0df2"],
+        cables: &["vid_054c&pid_0df2"],
+        talks: &[(1, 5)],
+        way: Way::Listen(64),
+        every: 1,
+        ask: makers::dualsense,
+    },
+    Product {
+        id: "dualshock4",
+        name: "DualShock 4",
+        kind: DeviceKind::Gamepad,
+        receivers: &["vid&0002054c_pid&05c4", "vid&0002054c_pid&09cc"],
+        cables: &["vid_054c&pid_05c4", "vid_054c&pid_09cc"],
+        talks: &[(1, 5)],
+        way: Way::Listen(64),
+        every: 1,
+        ask: makers::dualshock4,
+    },
+    Product {
+        id: "dualshock4",
+        name: "DualShock 4",
+        kind: DeviceKind::Gamepad,
+        receivers: &["vid_054c&pid_0ba0"],
+        cables: &[],
+        talks: &[(1, 5)],
+        way: Way::Listen(64),
+        every: 1,
+        ask: makers::dualshock4_adapter,
+    },
+    Product {
+        id: "logitech-pro-x2",
+        name: "Logitech G PRO X 2 LIGHTSPEED",
+        kind: DeviceKind::Headphones,
+        receivers: &["vid_046d&pid_0af7"],
+        cables: &[],
+        talks: &[(0xffa0, 1)],
+        way: Way::Ask(64),
+        every: 1,
+        ask: logitech::headset,
+    },
+    Product {
+        id: "keychron-m5",
+        name: "Keychron M5",
+        kind: DeviceKind::Mouse,
+        receivers: &["vid_3434&pid_d028"],
+        cables: &[],
+        talks: &[(0xffc1, 1)],
+        way: Way::Ask(64),
+        every: 1,
+        ask: makers::keychron_receiver,
+    },
+    Product {
+        id: "keychron-m5",
+        name: "Keychron M5",
+        kind: DeviceKind::Mouse,
+        receivers: &[],
+        cables: &["vid_3434&pid_d048", "vid_3434&pid_d068"],
+        talks: &[(0xffc1, 1)],
+        way: Way::Ask(64),
+        every: 1,
+        ask: makers::keychron_m5,
+    },
+    Product {
+        id: "razer-viper-v3-pro",
+        name: "Razer Viper V3 Pro",
+        kind: DeviceKind::Mouse,
+        receivers: &["vid_1532&pid_00c1&mi_00"],
+        cables: &["vid_1532&pid_00c0&mi_00"],
+        talks: &[(1, 2)],
+        way: Way::Feature(91),
+        every: 1,
+        ask: makers::razer_mouse,
+    },
+    Product {
+        id: "razer-deathadder-v3-hyperspeed",
+        name: "Razer DeathAdder V3 HyperSpeed",
+        kind: DeviceKind::Mouse,
+        receivers: &["vid_1532&pid_00c5&mi_00"],
+        cables: &["vid_1532&pid_00c4&mi_00"],
+        talks: &[(1, 2)],
+        way: Way::Feature(91),
+        every: 1,
+        ask: makers::razer_mouse,
     },
 ];
 
-/// Ask everything once. Takes up to a second or two if something does not answer.
+/// A part of something in `PRODUCTS`, for as long as it is plugged in.
+#[derive(Default)]
+struct Part {
+    place: String,
+    pace: Pace,
+    /// `None` until it was found to be the part that answers.
+    said: Option<Said>,
+}
+impl Part {
+    fn answers(&self) -> bool {
+        self.said.as_ref().is_some_and(|s| s.answer != Some(Answer::Silent))
+    }
+}
+#[derive(Default)]
+struct Known {
+    parts: HashMap<String, Part>,
+    logitech: logitech::Receivers,
+}
+
+/// Ask everything once that is due. Takes up to a few seconds if something does not answer.
 pub fn read() -> Vec<Reading> {
-    let mut found: Vec<Socket> = vec![];
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = known.get_or_insert_default();
     let paths = interfaces();
-    for p in RECEIVERS {
+    let now = unsafe { GetTickCount64() } as i64 / 1000;
+    known.parts.retain(|p, _| paths.contains(p));
+    let mut found = vec![];
+    for p in PRODUCTS {
         for (which, cable) in p.receivers.iter().map(|w| (w, false)).chain(p.cables.iter().map(|w| (w, true))) {
+            let mut places: Vec<(String, Vec<&String>)> = vec![];
             for path in paths.iter().filter(|x| x.contains(which)) {
                 // Without a place it is one of a kind.
-                let place = place(path).unwrap_or_default();
-                let n = found.iter().position(|s| s.model == p.id && s.place == place).unwrap_or_else(|| {
-                    found.push(Socket { model: p.id, name: p.name, kind: p.kind, place, cable, answer: Answer::Silent });
-                    found.len() - 1
-                });
-                // Only one of its parts answers.
-                if found[n].answer == Answer::Silent {
-                    let (answer, wired) = Hid::open(path, p).map_or((Answer::Silent, false), |h| (p.ask)(&h));
-                    (found[n].answer, found[n].cable) = (answer, found[n].cable || wired);
+                let part = known.parts.entry(path.clone()).or_insert_with(|| Part { place: place(path).unwrap_or_default(), ..Default::default() });
+                match places.iter_mut().find(|(at, _)| *at == part.place) {
+                    Some((_, all)) => all.push(path),
+                    None => places.push((part.place.clone(), vec![path])),
+                }
+            }
+            for (place, parts) in places {
+                known.ask(p, &parts, now);
+                let said = parts.iter().filter_map(|x| known.parts[*x].said.as_ref()).max_by_key(|s| s.answer != Some(Answer::Silent));
+                let said = said.cloned().unwrap_or(Answer::Silent.into());
+                if let Some(answer) = said.answer {
+                    found.push(Socket { model: p.id, name: p.name.into(), kind: p.kind, place: said.own.unwrap_or(place), cable: cable || said.wired, answer });
                 }
             }
         }
     }
+    found.extend(known.logitech.read(&paths, now));
+    found.extend(makers::xbox(&paths));
     readings(found)
+}
+impl Known {
+    fn ask(&mut self, p: &Product, parts: &[&String], now: i64) {
+        // Only one of its parts answers.
+        let mut order = parts.to_vec();
+        order.sort_by_key(|x| !self.parts[*x].answers());
+        for path in order {
+            let Some(part) = self.parts.get_mut(path) else { continue };
+            if part.pace.due(now) {
+                let Some(h) = Hid::open(path, p.talks, p.way) else {
+                    // It was the one, and now another program keeps it to itself.
+                    if let Some(a) = part.said.as_mut().and_then(|s| s.answer.as_mut()) {
+                        *a = Answer::Silent;
+                    }
+                    continue;
+                };
+                match (p.ask)(&h) {
+                    Some(said) => {
+                        let level = !matches!(said.answer, None | Some(Answer::Silent));
+                        part.pace.told(now, if level { p.every } else { 1 });
+                        part.said = Some(said);
+                    }
+                    None => {
+                        part.pace.silent(now);
+                        part.said = Some(Said { answer: Some(Answer::Silent), ..part.said.take().unwrap_or_default() });
+                    }
+                }
+            }
+            if part.answers() {
+                return;
+            }
+        }
+    }
 }
 
 /// Where it is plugged in: the same for all parts of a device, and for whatever name it gives itself there.
 fn place(path: &str) -> Option<String> {
+    if over_air(path) {
+        // Everything on Bluetooth hangs on the same radio.
+        return Some(path.into());
+    }
     unsafe {
         let id = property(|kind, b, n| CM_Get_Device_Interface_PropertyW(&HSTRING::from(path), &DEVPKEY_Device_InstanceId, kind, b, n, 0).into())?;
         let mut node = 0;
@@ -93,21 +296,29 @@ fn place(path: &str) -> Option<String> {
     }
 }
 
-fn compx_mouse(h: &Hid) -> (Answer, bool) {
-    // The receiver answers for a mouse that sleeps, with a level that means nothing.
-    if h.ask(&compx::ask(compx::ONLINE), |r| compx::answers(compx::ONLINE, r)).is_some_and(|r| !compx::online(&r)) {
-        return (Answer::Silent, false);
-    }
-    (h.ask(&compx::ask(compx::BATTERY), |r| compx::answers(compx::BATTERY, r)).and_then(|r| compx::battery(&r)).unwrap_or(Answer::Silent), false)
+/// Whether it is a path of classic Bluetooth, where the maker is written with four more numbers.
+fn over_air(path: &str) -> bool {
+    path.contains("vid&0002")
 }
 
-fn ultimate2_pad(h: &Hid) -> (Answer, bool) {
+fn compx_mouse(h: &Hid) -> Option<Said> {
+    // The receiver answers for a mouse that sleeps, with a level that means nothing.
+    if h.ask(&compx::ask(compx::ONLINE), |r| compx::answers(compx::ONLINE, r)).is_some_and(|r| !compx::online(&r)) {
+        return Some(Answer::Silent.into());
+    }
+    let r = h.ask(&compx::ask(compx::BATTERY), |r| compx::answers(compx::BATTERY, r))?;
+    Some(compx::battery(&r).unwrap_or(Answer::Silent).into())
+}
+
+fn ultimate2_pad(h: &Hid) -> Option<Said> {
     let ask = |what: &[u8]| h.ask(what, |r| ultimate2::answers(what, r));
     let wired = ask(ultimate2::INFO).is_some_and(|r| ultimate2::wired(&r));
     if !wired && ask(ultimate2::LINK).is_some_and(|r| !ultimate2::linked(&r)) {
-        return (Answer::Silent, false);
+        return Some(Answer::Silent.into());
     }
-    (ask(ultimate2::BATTERY).and_then(|r| ultimate2::battery(&r, wired)).unwrap_or(Answer::Silent), wired)
+    let level = ask(ultimate2::BATTERY).map(|r| ultimate2::battery(&r, wired).unwrap_or(Answer::Silent));
+    // On its cable it is one by what it has said already.
+    level.or(wired.then_some(Answer::Silent)).map(|a| Said { wired, ..a.into() })
 }
 
 /// The paths of all input devices, in lower case.
@@ -137,13 +348,16 @@ struct Hid {
     event: Owned<HANDLE>,
     read: usize,
     write: usize,
+    feature: usize,
+    over_air: bool,
 }
 
 impl Hid {
     /// `None` if it is not the part that answers, or another program keeps it to itself.
-    fn open(path: &str, p: &Product) -> Option<Hid> {
+    fn open(path: &str, talks: &[(u16, u16)], way: Way) -> Option<Hid> {
         unsafe {
             let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+            let over_air = over_air(path);
             let path = HSTRING::from(path);
             // Without any access this disturbs nobody, and tells which part it is.
             let look = Owned::new(CreateFileW(&path, 0, share, None, OPEN_EXISTING, Default::default(), None).ok()?);
@@ -154,36 +368,68 @@ impl Hid {
             let mut c = HIDP_CAPS::default();
             let ok = HidP_GetCaps(data, &mut c) == HIDP_STATUS_SUCCESS;
             let _ = HidD_FreePreparsedData(data);
-            if !ok || !p.talks.contains(&(c.UsagePage, c.Usage)) || c.InputReportByteLength < p.least || c.OutputReportByteLength < p.least {
+            let (rights, long) = match way {
+                Way::Ask(least) => (GENERIC_READ.0 | GENERIC_WRITE.0, c.InputReportByteLength >= least && c.OutputReportByteLength >= least),
+                Way::Listen(least) => (GENERIC_READ.0, c.InputReportByteLength >= least),
+                Way::Feature(len) => (0, c.FeatureReportByteLength == len),
+            };
+            if !ok || !long || !talks.contains(&(c.UsagePage, c.Usage)) {
                 return None;
             }
             Some(Hid {
-                file: Owned::new(CreateFileW(&path, GENERIC_READ.0 | GENERIC_WRITE.0, share, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None).ok()?),
+                file: Owned::new(CreateFileW(&path, rights, share, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None).ok()?),
                 event: Owned::new(CreateEventW(None, true, false, None).ok()?),
                 read: c.InputReportByteLength as usize,
                 write: c.OutputReportByteLength as usize,
+                feature: c.FeatureReportByteLength as usize,
+                over_air,
             })
         }
     }
 
     /// Send a report and wait for the one that answers it; others may come in between.
     fn ask(&self, what: &[u8], answers: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+        self.ask_for(400, what, |r| answers(r).then(|| r.to_vec()))
+    }
+    /// The same, for so many milliseconds, and with what `answer` makes of it.
+    fn ask_for<T>(&self, ms: u64, what: &[u8], answer: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        self.tell(what, end)?;
+        while Instant::now() < end {
+            if let Some(a) = answer(&self.next(end)?) {
+                return Some(a);
+            }
+        }
+        None
+    }
+    /// Only send a report. What came before it is of no interest.
+    fn tell(&self, what: &[u8], end: Instant) -> Option<()> {
         let mut out = vec![0; self.write];
         out[..what.len()].copy_from_slice(what);
         unsafe {
             let _ = HidD_FlushQueue(*self.file);
         }
-        let end = Instant::now() + Duration::from_millis(400);
-        self.finish(end, |o| unsafe { WriteFile(*self.file, Some(&out), None, Some(o)) })?;
+        self.finish(end, |o| unsafe { WriteFile(*self.file, Some(&out), None, Some(o)) }).map(drop)
+    }
+    /// The next report, if one comes before `end`.
+    fn next(&self, end: Instant) -> Option<Vec<u8>> {
         let mut r = vec![0; self.read];
-        while Instant::now() < end {
-            let n = self.finish(end, |o| unsafe { ReadFile(*self.file, Some(&mut r), None, Some(o)) })?;
-            if answers(&r[..n]) {
-                r.truncate(n);
-                return Some(r);
-            }
-        }
-        None
+        let n = self.finish(end, |o| unsafe { ReadFile(*self.file, Some(&mut r), None, Some(o)) })?;
+        r.truncate(n);
+        Some(r)
+    }
+    fn set_feature(&self, what: &[u8]) -> Option<()> {
+        unsafe { HidD_SetFeature(*self.file, what.as_ptr() as _, what.len() as u32) }.then_some(())
+    }
+    /// The feature report with that number.
+    fn feature(&self, id: u8) -> Option<Vec<u8>> {
+        let mut r = vec![0; self.feature];
+        *r.first_mut()? = id;
+        unsafe { HidD_GetFeature(*self.file, r.as_mut_ptr() as _, r.len() as u32) }.then_some(r)
+    }
+    fn serial(&self) -> Option<String> {
+        let mut b = [0u16; 126];
+        unsafe { HidD_GetSerialNumberString(*self.file, b.as_mut_ptr() as _, size_of_val(&b) as u32) }.then(|| text(&b))
     }
 
     /// Run one transfer to its end, or call it off at `end`. Returns only when Windows is done with the buffers.

@@ -98,7 +98,14 @@ While a USB stick, a card or an external disk is plugged in, it has a line there
 goes to the next. The clock can have seconds and other dates, and what you do not need can be hidden, all under *Settings → Islands*.
 
 **The batteries of wireless devices** can be small rings next to the clock, and the pill says when one is low. That works with Bluetooth devices
-that tell Windows their level, and with the receivers of the VXE Dragonfly R1 and the 8BitDo Ultimate 2. Switch it on under
+that tell Windows their level, and with these that do not:
+
+- controllers: Xbox (in four steps, so the number is marked with `~`), DualShock 4, DualSense and DualSense Edge, 8BitDo Ultimate 2
+- mice: VXE Dragonfly R1, Keychron M5, Razer Viper V3 Pro and DeathAdder V3 HyperSpeed
+- headphones: Logitech G PRO X 2 LIGHTSPEED
+- mice and keyboards behind a Unifying, Bolt or Lightspeed receiver of Logitech
+
+A DualSense or DualShock 4 on Bluetooth is only listed while a program such as Steam has it send its long reports. Switch the rings on under
 *Settings → Devices*, where you also choose which devices may say that they are low.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)

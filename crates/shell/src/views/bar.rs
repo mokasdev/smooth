@@ -509,17 +509,17 @@ pub fn device_ring(ui: &mut Ui, d: &Device, r: Rect, radius: f32) {
     let col = if d.charging { c.good } else { device_color(left, &c) };
     let col = if d.asleep { col.mix(c.track, 0.5) } else { col };
     ui.p.ring(r.cx(), r.cy(), radius, 2.0, left as f32 / 100.0, col, c.track);
-    ui.p.icon(device_glyph(d.kind), r, radius, if d.percent.is_none() { c.faint } else { col });
+    ui.p.icon(device_glyph(d.kind), r, radius, if d.percent.is_none() && !d.charging { c.faint } else { col });
 }
 /// What there is to say about it.
 pub fn device_state(d: &Device) -> String {
     let state = match d.percent {
-        None => tr("Asleep or off"),
         _ if d.charging => tr("Charging"),
+        None => tr("Asleep or off"),
         _ if d.asleep => tr("Asleep, last known level"),
         _ => "",
     };
-    let left = d.percent.map(smooth_core::i18n::percent).unwrap_or_default();
+    let left = d.left().unwrap_or_default();
     [left.as_str(), state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(comma())
 }
 

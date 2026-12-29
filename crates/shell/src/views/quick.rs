@@ -571,7 +571,7 @@ fn left(ui: &mut Ui, d: &Device, r: Rect) {
     a.cut_left(10.0);
     ui.text(&d.name, rect(a.x, a.cy() - 17.0, a.w, 17.0), 12.5, 600, if d.asleep { c.dim } else { c.text });
     // The paler ring says that it sleeps; the words are in the tip.
-    let short = d.percent.filter(|_| d.asleep).map_or(state, smooth_core::i18n::percent);
+    let short = d.left().filter(|_| d.asleep).unwrap_or(state);
     ui.text(&short, rect(a.x, a.cy() + 1.0, a.w, 15.0), 11.5, 400, if d.low() && !d.asleep { c.warn } else { c.dim });
 }
 

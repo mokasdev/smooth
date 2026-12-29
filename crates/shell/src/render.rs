@@ -1218,9 +1218,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
     let said = |id: &str, name: &str, kind, answer| devices::Reading { id: id.into(), name: name.into(), kind, answer };
-    let others =
-        [said("mouse", "VXE Dragonfly R1", DeviceKind::Mouse, devices::Answer::Level { percent: 64, charging: true }), said("pad", "8BitDo Ultimate 2", DeviceKind::Gamepad, devices::Answer::Silent)];
-    st.devices = devices::Memory::default().update(devices::of_bluetooth(&st.net.devices).chain(others).collect(), 0);
+    let others = [
+        said("mouse", "VXE Dragonfly R1", DeviceKind::Mouse, devices::Answer::Level { percent: 64, charging: true }),
+        said("pad", "8BitDo Ultimate 2", DeviceKind::Gamepad, devices::Answer::Silent),
+        said("xinput@0", "Xbox Controller", DeviceKind::Gamepad, devices::Answer::Step { percent: 60, charging: false }),
+    ];
+    st.devices = devices::Memory::default().update(devices::together(&st.net.devices, &others), 0);
     st.cfg.status.devices = true;
     st.met = st.devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
