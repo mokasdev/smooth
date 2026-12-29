@@ -928,11 +928,11 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Slide::App(exe) => {
-                for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe.eq_ignore_ascii_case(exe)) {
+                for x in self.st.sound.sessions.iter_mut().filter(|x| smooth_core::tasks::same_program(&x.exe, exe)) {
                     (x.volume, x.muted) = (v, false);
                 }
                 if let Some(l) = &mut self.st.louder {
-                    if l.exe.eq_ignore_ascii_case(exe) {
+                    if smooth_core::tasks::same_program(&l.exe, exe) {
                         (l.volume, l.muted) = (v, false);
                     }
                 }
@@ -1309,9 +1309,9 @@ impl App {
                 .sound
                 .sessions
                 .iter()
-                .find(|x| x.exe.eq_ignore_ascii_case(exe))
+                .find(|x| smooth_core::tasks::same_program(&x.exe, exe))
                 .map(|x| x.volume)
-                .or_else(|| self.st.louder.as_ref().filter(|l| l.exe.eq_ignore_ascii_case(exe)).map(|l| l.volume)),
+                .or_else(|| self.st.louder.as_ref().filter(|l| smooth_core::tasks::same_program(&l.exe, exe)).map(|l| l.volume)),
             _ => None,
         }
     }

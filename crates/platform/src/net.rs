@@ -59,7 +59,7 @@ pub struct Net {
     /// Also only those that are watched.
     pub vpns: Vec<Vpn>,
     /// The one that is being connected, or let go.
-    pub dialing: Option<(String, bool)>,
+    pub dialing: Option<(vpn::Id, bool)>,
     pub networks: Vec<Wifi>,
     pub scanning: bool,
     /// Windows wants the location permission before it lists networks.
@@ -128,15 +128,13 @@ impl Seen {
         self.0.retain(|_, (at, _)| now.duration_since(*at) < KEEP);
         self.sorted()
     }
-    /// Replace with the fresh results of a completed scan so networks that disappeared drop out while new ones appear.
+    /// The results of a completed scan: what is not among them is gone. Only when Windows lists hardly anything, as just after joining
+    /// a network, the others stay as long as in `update`.
     fn replace(&mut self, list: Vec<Entry>, now: Instant) -> Vec<Wifi> {
-        if list.len() > 1 || self.0.len() <= 1 {
+        if list.len() > 1 {
             self.0.clear();
-        } else {
-            self.0.values_mut().for_each(|(_, e)| e.wifi.connected = false);
         }
-        self.0.extend(list.into_iter().map(|e| (e.wifi.ssid.clone(), (now, e))));
-        self.sorted()
+        self.update(list, now)
     }
     fn sorted(&self) -> Vec<Wifi> {
         let mut out: Vec<Wifi> = self.0.values().map(|(_, e)| e.wifi.clone()).collect();
@@ -173,9 +171,9 @@ pub enum Cmd {
     Airplane(bool),
     Hotspot(bool),
     /// Connect a VPN, or let it go.
-    Vpn(String, bool),
+    Vpn(vpn::Id, bool),
     /// Whether that worked.
-    Dialed(String, bool),
+    Dialed(vpn::Id, bool),
     Watch(Watch),
     /// Connect a paired device, or let it go.
     Ask(u128, bool),
@@ -624,16 +622,16 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                         crate::util::open(hotspot::PAGE);
                     }
                 }
-                Cmd::Vpn(name, on) => {
-                    net.dialing = Some((name.clone(), on));
+                Cmd::Vpn(id, on) => {
+                    net.dialing = Some((id.clone(), on));
                     let own = own.clone();
                     crate::util::thread("vpn", move || {
-                        let done = vpn::switch(&name, on);
-                        let _ = own.send(Cmd::Dialed(name, done));
+                        let done = vpn::switch(&id, on);
+                        let _ = own.send(Cmd::Dialed(id, done));
                     });
                 }
-                Cmd::Dialed(name, done) => {
-                    net.dialing.take_if(|d| d.0 == name);
+                Cmd::Dialed(id, done) => {
+                    net.dialing.take_if(|d| d.0 == id);
                     if !done {
                         // There Windows asks for the password, or says what is wrong.
                         crate::util::open(vpn::PAGE);
@@ -883,6 +881,23 @@ mod tests {
         assert_eq!(seen.update(vec![e(w("new", 50, true))], at(31)), [w("new", 50, true), w("old", 80, false)]);
         // Nothing from an hour ago is shown when the panel opens again.
         assert_eq!(seen.update(vec![e(w("cafe", 40, false))], at(3600)), [w("cafe", 40, false)]);
+    }
+
+    #[test]
+    fn a_scan_that_finds_hardly_anything_ends_the_others_after_a_while() {
+        let e = |ssid: &str, connected| Entry { wifi: Wifi { ssid: ssid.into(), connected, ..Default::default() }, auth: DOT11_AUTH_ALGO_WPA3_SAE, cipher: DOT11_CIPHER_ALGO_CCMP };
+        let names = |v: Vec<Wifi>| v.into_iter().map(|w| w.ssid).collect::<Vec<_>>();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut seen = Seen::default();
+        assert_eq!(names(seen.replace(vec![e("a", false), e("b", false), e("c", false)], at(0))), ["a", "b", "c"]);
+        assert_eq!(names(seen.replace(vec![e("a", false), e("b", false)], at(10))), ["a", "b"], "a full list counts at once");
+        // Just after joining one of them, or out of reach of all.
+        assert_eq!(names(seen.replace(vec![e("b", true)], at(20))), ["b", "a"]);
+        assert_eq!(names(seen.replace(vec![e("b", true)], at(39))), ["b", "a"]);
+        assert_eq!(names(seen.replace(vec![e("b", true)], at(40))), ["b"]);
+        assert_eq!(names(seen.replace(vec![], at(50))), ["b"]);
+        assert!(seen.replace(vec![], at(70)).is_empty());
     }
 
     #[test]

@@ -267,6 +267,17 @@ pub fn vdf(text: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The file that keeps the last copy of a calendar.
+pub fn calendar_copy(url: &str) -> String {
+    let hash = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{hash:016x}.ics")
+}
+/// Whether this file is the copy of a calendar that is no longer among `urls`. What has any other name was put there by somebody else.
+pub fn is_old_copy(file: &str, urls: &[String]) -> bool {
+    let ours = file.strip_suffix(".ics").is_some_and(|n| n.len() == 16 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    ours && urls.iter().all(|u| calendar_copy(u) != file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +289,16 @@ mod tests {
         assert_eq!(calendar("https://a.example/?next=webcal://b").as_deref(), Some("https://a.example/?next=webcal://b"));
         for t in ["", "http://a.example/b.ics", "a.example/b.ics", "https://", "webcal:// ", "ftp://a.example"] {
             assert_eq!(calendar(t), None, "{t}");
+        }
+    }
+    #[test]
+    fn only_copies_of_removed_calendars_go() {
+        let (work, home) = ("https://a.example/work.ics".to_string(), "https://a.example/home.ics".to_string());
+        let old = |file: &str, urls: &[String]| is_old_copy(file, urls);
+        assert!(!old(&calendar_copy(&work), &[home.clone(), work.clone()]));
+        assert!(old(&calendar_copy(&work), &[home]) && old(&calendar_copy(&work), &[]), "also when it was the last one");
+        for other in ["holidays.ics", "0123456789ABCDEF.ics", "0123456789abcdef.txt", "0123456789abcdef0.ics", "0123456789abcdef.ics.77.0.tmp", ".ics", ""] {
+            assert!(!old(other, &[]), "{other}");
         }
     }
     #[test]

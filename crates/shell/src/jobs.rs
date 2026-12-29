@@ -531,28 +531,40 @@ pub fn here(link: &Link) {
     let (link, turn) = (link.clone(), TOWNS.next());
     thread("here", move || link.send(Msg::Here(turn, os::place::here().ok())));
 }
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
+/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy. The copies of all others go,
+/// so this is also for when there are none left.
 pub fn calendars(link: &Link, urls: Vec<String>) {
     // Many years of appointments can be longer than other documents.
     const LARGEST: usize = 32 << 20;
+    // One may still be fetching for settings from before. Only the newest changes the copies, and not two at once.
+    static COPIES: Mutex<()> = Mutex::new(());
     let (link, turn) = (link.clone(), CALENDARS.next());
     thread("calendars", move || {
         let today = Date::of(os::util::local_now());
         let dir = data_dir().join("calendars");
-        let _ = std::fs::create_dir_all(&dir);
+        let change = |f: &dyn Fn()| {
+            let _alone = COPIES.lock().unwrap_or_else(|e| e.into_inner());
+            if CALENDARS.counts(turn) {
+                f();
+            }
+        };
+        change(&|| {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if feeds::is_old_copy(&e.file_name().to_string_lossy(), &urls) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        });
         let mut all = vec![];
-        let mut keep = std::collections::HashSet::new();
         for u in &urls {
             let local = std::path::Path::new(u).is_file();
-            let name = format!("{:016x}.ics", hash(u));
-            let copy = dir.join(&name);
+            let copy = dir.join(feeds::calendar_copy(u));
             let text = if local {
                 ics::read_file(std::path::Path::new(u), LARGEST).unwrap_or_default()
             } else {
-                keep.insert(name);
                 match os::web::get_up_to(u, LARGEST) {
                     Ok(t) if ics::whole(&t) => {
-                        let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                        change(&|| drop(smooth_core::store::write_atomic(&copy, t.as_bytes())));
                         t
                     }
                     _ => std::fs::read_to_string(&copy).unwrap_or_default(),
@@ -560,19 +572,9 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }
-        // Remove cached copies of calendars that were removed from settings.
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".ics") && !keep.contains(&name) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
         all.sort_by_key(|e| e.start);
         link.send(Msg::Events(turn, all));
     });
-}
-fn hash(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 pub fn github(link: &Link, user: &str) {
     if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {

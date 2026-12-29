@@ -410,7 +410,7 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
             let on = n.vpns.iter().find(|v| v.connected);
             let sub = match &n.dialing {
                 Some((_, connect)) => under_way(*connect),
-                None => on.map_or(tr("Not connected"), |v| &v.name),
+                None => on.map_or(tr("Not connected"), |v| &v.id.name),
             };
             wide(ui, r, t, g::VPN, "VPN", sub, on.is_some(), dial(st), Some(open(Quick::Vpn)));
         }
@@ -677,8 +677,8 @@ fn dial(st: &State) -> Act {
     let all = &st.net.vpns;
     match (all.iter().find(|v| v.connected), all.as_slice()) {
         _ if st.net.dialing.is_some() => Act::Open(What::Quick(Quick::Vpn)),
-        (Some(v), _) => Act::Vpn(v.name.clone(), false),
-        (_, [v]) => Act::Vpn(v.name.clone(), true),
+        (Some(v), _) => Act::Vpn(v.id.clone(), false),
+        (_, [v]) => Act::Vpn(v.id.clone(), true),
         (_, []) => page(Tile::Vpn),
         _ => Act::Open(What::Quick(Quick::Vpn)),
     }
@@ -843,10 +843,10 @@ pub fn body(ui: &mut Ui, q: Quick) {
             for v in &st.net.vpns {
                 let r = a.cut_top(48.0).inset(0.0, 2.0);
                 let (sub, act) = match &st.net.dialing {
-                    Some((name, connect)) if *name == v.name => (under_way(*connect), None),
-                    _ => (if v.connected { tr("Connected") } else { tr("Not connected") }, Some(Act::Vpn(v.name.clone(), !v.connected))),
+                    Some((id, connect)) if *id == v.id => (under_way(*connect), None),
+                    _ => (if v.connected { tr("Connected") } else { tr("Not connected") }, Some(Act::Vpn(v.id.clone(), !v.connected))),
                 };
-                line(ui, r, (Tile::Vpn, g::VPN), &v.name, (sub, c.dim), v.connected, None, act);
+                line(ui, r, (Tile::Vpn, g::VPN), &v.id.name, (sub, c.dim), v.connected, None, act);
             }
         }
         Quick::Sound => {

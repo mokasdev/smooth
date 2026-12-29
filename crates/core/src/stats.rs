@@ -33,6 +33,8 @@ pub struct Sample {
     pub id: Instance,
     pub parent: u32,
     pub exe: String,
+    /// A shell that only runs a command or a script, see `runs_script`.
+    pub scripted: bool,
     pub cpu: f32,
     pub memory: u64,
 }
@@ -124,10 +126,92 @@ fn app_launcher(exe: &str) -> bool {
     ];
     ALL.iter().any(|l| name(exe).eq_ignore_ascii_case(l))
 }
-/// User shells that commonly launch unrelated apps. `cmd.exe` stays out so scripted helpers still fold into their app.
-fn interactive_shell(exe: &str) -> bool {
+/// User shells that commonly launch unrelated apps, unless they only run a script. `cmd.exe` stays out so its helpers still fold into
+/// their app.
+pub fn is_shell(exe: &str) -> bool {
     const ALL: [&str; 6] = ["pwsh.exe", "powershell.exe", "bash.exe", "zsh.exe", "fish.exe", "nu.exe"];
     ALL.iter().any(|l| name(exe).eq_ignore_ascii_case(l))
+}
+/// Whether a shell was started to run a command or a script, and not for somebody to type into: by its command line.
+pub fn runs_script(exe: &str, command: &str) -> bool {
+    let mut quoted = false;
+    let mut words = |s: &str| {
+        let end = |c: char| {
+            quoted ^= c == '"';
+            c.is_whitespace() && !quoted
+        };
+        s.split(end).map(|w| w.replace('"', "")).filter(|w| !w.is_empty()).collect::<Vec<_>>()
+    };
+    // Its own path comes first, and not everybody puts one with spaces in quotes.
+    let args = match command.split_at_checked(exe.len()) {
+        Some((own, rest)) if own.eq_ignore_ascii_case(exe) => words(rest),
+        _ => words(command).into_iter().skip(1).collect(),
+    };
+    let shell = name(exe).to_lowercase();
+    if shell == "pwsh.exe" || shell == "powershell.exe" {
+        powershell_script(&args)
+    } else {
+        unix_script(&shell, &args)
+    }
+}
+/// It takes every beginning of an option that can only mean that one, and some short names besides.
+fn powershell_script(args: &[String]) -> bool {
+    let mut args = args.iter().map(|a| a.to_lowercase());
+    let mut stays = false;
+    while let Some(a) = args.next() {
+        let Some(o) = a.strip_prefix(['-', '/']).map(|o| o.trim_start_matches('-')).filter(|o| !o.is_empty()) else { return !stays };
+        let is = |full: &str, least: usize| o.len() >= least && full.starts_with(o);
+        if is("noexit", 3) {
+            stays = true;
+        } else if is("noninteractive", 4) || is("servermode", 1) {
+            return true;
+        } else if is("command", 1) {
+            // From a pipe, after which it has nobody to stay for.
+            return !stays || args.next().is_some_and(|a| a == "-");
+        } else if is("file", 1) || is("encodedcommand", 1) || o == "ec" {
+            return !stays;
+        } else if is("interactive", 1) {
+        } else if [
+            "version",
+            "windowstyle",
+            "workingdirectory",
+            "outputformat",
+            "inputformat",
+            "executionpolicy",
+            "psconsolefile",
+            "settingsfile",
+            "custompipename",
+            "configurationname",
+            "configurationfile",
+        ]
+        .iter()
+        .any(|v| v.starts_with(o))
+            || ["ep", "if", "of", "wd"].contains(&o)
+        {
+            args.next();
+        }
+    }
+    false
+}
+fn unix_script(shell: &str, args: &[String]) -> bool {
+    let with_value: &[&str] = match shell {
+        "nu.exe" => &["-e", "--execute", "--config", "--env-config", "--plugin-config", "-I", "--include-path", "-m", "--table-mode", "--log-level", "--log-target"],
+        "fish.exe" => &["-C", "--init-command", "-d", "--debug", "-o", "--debug-output", "-f", "--features", "-p", "--profile", "--profile-startup"],
+        _ => &["-o", "+o", "-O", "+O", "--rcfile", "--init-file"],
+    };
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        if with_value.contains(&a.as_str()) {
+            args.next();
+        } else if a.starts_with("--") {
+            if a.starts_with("--command") {
+                return true;
+            }
+        } else if !a.starts_with(['-', '+']) || a.contains('c') {
+            return true;
+        }
+    }
+    false
 }
 /// The process this one works for, or itself.
 fn owner<'a>(s: &'a Sample, all: &HashMap<u32, &'a Sample>, windows: &HashSet<u32>) -> &'a Sample {
@@ -140,8 +224,9 @@ fn owner<'a>(s: &'a Sample, all: &HashMap<u32, &'a Sample>, windows: &HashSet<u3
         }
         // The number of one that is gone may belong to a newer process.
         // Do not attribute across third-party launchers or interactive shells into another directory.
+        let typed_into = |s: &Sample| is_shell(&s.exe) && !s.scripted;
         let allowed = |p: &&&Sample| {
-            let across_boundary = app_launcher(&p.exe) || interactive_shell(&p.exe) || interactive_shell(&now.exe);
+            let across_boundary = app_launcher(&p.exe) || typed_into(p) || typed_into(now);
             now.id.started != 0 && p.id.started != 0 && p.id.started <= now.id.started && !launcher(&p.exe) && (!across_boundary || same_dir(&now.exe, &p.exe))
         };
         match all.get(&now.parent).filter(allowed) {
@@ -195,7 +280,7 @@ pub fn may_end(p: &Process, windows: &str, own: &str) -> bool {
 mod tests {
     use super::*;
     fn sample(pid: u32, parent: u32, exe: &str, cpu: f32, memory: u64) -> Sample {
-        Sample { id: Instance { pid, started: pid as u64 }, parent, exe: exe.into(), cpu, memory }
+        Sample { id: Instance { pid, started: pid as u64 }, parent, exe: exe.into(), scripted: false, cpu, memory }
     }
     /// Names, loads and memory of the programs, the hungriest first.
     fn list<const N: usize>(all: [Sample; N], windows: &[u32]) -> Vec<(String, f32, u64)> {
@@ -244,6 +329,45 @@ mod tests {
     fn unlisted_launcher_spawning_shell_does_not_absorb_it() {
         let all = [sample(10, 1, r"C:\Tools\Launcher.exe", 0.0, 50), sample(20, 10, r"C:\Program Files\PowerShell\7\pwsh.exe", 0.0, 40), sample(30, 20, r"C:\Apps\tool.exe", 0.0, 100)];
         assert_eq!(list(all, &[10]), [is(r"C:\Apps\tool.exe", 0.0, 100), is(r"C:\Tools\Launcher.exe", 0.0, 50), is(r"C:\Program Files\PowerShell\7\pwsh.exe", 0.0, 40)]);
+    }
+    #[test]
+    fn a_shell_that_runs_a_script_works_for_its_app() {
+        let (app, shell, tool) = (r"C:\App\app.exe", r"C:\Program Files\PowerShell\7\pwsh.exe", r"C:\Tools\node.exe");
+        let all = |scripted| [sample(10, 1, app, 0.0, 50), Sample { scripted, ..sample(20, 10, shell, 0.0, 40) }, sample(30, 20, tool, 0.0, 100)];
+        assert_eq!(list(all(true), &[10]), [is(app, 0.0, 190)]);
+        assert_eq!(list(all(false), &[10]).len(), 3);
+        // One that somebody started from a launcher is still no part of that.
+        let all = [sample(10, 1, r"C:\Tools\Listary.exe", 0.0, 50), Sample { scripted: true, ..sample(20, 10, shell, 0.0, 40) }];
+        assert_eq!(list(all, &[]).len(), 2);
+    }
+    #[test]
+    fn the_command_line_tells_what_a_shell_is_for() {
+        let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        for args in [
+            "",
+            "-NoLogo -NoProfile",
+            "-ExecutionPolicy Bypass -WindowStyle Normal",
+            "-ep Bypass -wd C:\\Work",
+            r#"-noexit -command "try { . \"C:\Code\shellIntegration.ps1\" } catch {}""#,
+            r"-NoExit -File C:\profile.ps1",
+        ] {
+            assert!(!runs_script(ps, &format!("\"{ps}\" {args}")), "{args}");
+        }
+        for args in ["-Command ls", "-NoP -c ls", "/c ls", r"-ep Bypass -File C:\a.ps1", "-enc ZABpAHIA", "-ec ZABpAHIA", r"C:\a.ps1", "-NonInteractive -NoLogo", "-NoExit -Command -", "ls"] {
+            assert!(runs_script(ps, &format!("powershell {args}")), "{args}");
+        }
+        let bash = r"C:\Program Files\Git\usr\bin\bash.exe";
+        for args in ["", "--login -i", "-l", r"--init-file C:\Code\shellIntegration-bash.sh", "-o vi"] {
+            assert!(!runs_script(bash, &format!("\"{bash}\" {args}")), "{args}");
+        }
+        for args in ["-c ls", "-lc 'ls -l'", "-c -l ls", "--login -c ls", "build.sh", "--norc ./build.sh", "-e build.sh"] {
+            assert!(runs_script(bash, &format!("\"{bash}\" {args}")), "{args}");
+        }
+        assert!(!runs_script(bash, bash), "the path has a space and no quotes");
+        assert!(runs_script(bash, &format!("{bash} -c ls")));
+        assert!(!runs_script("nu.exe", "nu -e ls") && runs_script("nu.exe", "nu --commands ls"));
+        assert!(!runs_script("fish.exe", "fish -C ls") && runs_script("fish.exe", "fish --command=ls"));
+        assert!(!runs_script("pwsh.exe", "") && !runs_script("pwsh.exe", "\""));
     }
     #[test]
     fn a_number_that_was_used_again_is_no_parent() {

@@ -148,7 +148,7 @@ pub enum Tick {
 }
 
 struct TrayMenu {
-    window: isize,
+    icon: tray::Icon,
     pid: u32,
     input: isize,
     focus: MenuFocus,
@@ -1168,8 +1168,9 @@ impl App {
             }
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
-                if !urls.is_empty() {
-                    jobs::calendars(&self.link, urls);
+                let any = !urls.is_empty();
+                jobs::calendars(&self.link, urls);
+                if any {
                     self.after(Tick::Calendars, 30 * 60_000);
                 }
             }
@@ -1721,7 +1722,7 @@ impl App {
             }
             Msg::Sound(mut s) => {
                 let louder = s.stepped.take().and_then(|(exe, volume)| {
-                    let app = st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone();
+                    let app = st.owner.get(&st.wins.iter().find(|w| smooth_core::tasks::same_program(&w.exe, &exe))?.hwnd)?.clone();
                     Some(Louder { app, exe, volume, muted: volume <= 0.001 })
                 });
                 // While a slider is being dragged it knows better.
@@ -3467,7 +3468,7 @@ impl App {
     }
     /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
     /// below it.
-    pub fn begin_tray_menu(&mut self, input: isize, window: isize, pid: u32) {
+    pub fn begin_tray_menu(&mut self, input: isize, icon: tray::Icon, pid: u32) {
         if pid == 0 || self.run.hands_off {
             return;
         }
@@ -3475,7 +3476,7 @@ impl App {
         if panel && wins::foreground() != input {
             win::focus(input);
         }
-        self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });
+        self.tray_menu = Some(TrayMenu { icon, pid, input, focus: MenuFocus::Waiting });
         self.make_way(0);
         // Give slow or cross-process tray menus enough time to open before timing out.
         self.later(Tick::TrayMenu, if panel { 1500 } else { 3000 });
@@ -3515,7 +3516,7 @@ impl App {
         } else {
             Foreground::Elsewhere
         };
-        let alive = wins::exists(menu.window) && self.st.tray.iter().any(|t| t.hwnd == menu.window && t.available());
+        let alive = self.st.tray.iter().any(|t| t.same(&menu.icon) && t.available() && wins::exists(t.hwnd));
         match menu.focus.change(foreground, settled, alive) {
             tray_menu::Action::KeepWaiting => {
                 if front != 0 && front != menu.input && !wins::stays(front) {

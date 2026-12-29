@@ -3,6 +3,7 @@
 use crate::util::{process_path, take};
 use crate::Post;
 use smooth_core::hush::{out, Hush};
+use smooth_core::tasks::same_program;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
@@ -192,7 +193,7 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     for (c, v, exe) in controls(d).unwrap_or_default() {
         unsafe {
             let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
-            match out.iter_mut().find(|o| o.exe.eq_ignore_ascii_case(&s.exe)) {
+            match out.iter_mut().find(|o| same_program(&o.exe, &s.exe)) {
                 Some(o) => o.playing |= s.playing,
                 None => out.push(s),
             }
@@ -333,13 +334,13 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| same_program(&c.2, exe)) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
                         }
                     }
                     Cmd::SessionStep(exe, n) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| same_program(&c.2, exe)) {
                             let x = ((s.GetMasterVolume().unwrap_or(1.0) * 100.0).round() + *n as f32) / 100.0;
                             let x = x.clamp(0.0, 1.0);
                             let _ = s.SetMasterVolume(x, std::ptr::null());
@@ -348,7 +349,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| same_program(&c.2, exe)) {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
@@ -413,9 +414,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
-                    (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
+                    (Cmd::Session(a, _), Cmd::Session(b, _)) if same_program(a, b) => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
-                    (Cmd::SessionStep(a, m), Cmd::SessionStep(b, n)) if a == b => next = Cmd::SessionStep(b.clone(), m + n),
+                    (Cmd::SessionStep(a, m), Cmd::SessionStep(b, n)) if same_program(a, b) => next = Cmd::SessionStep(b.clone(), m + n),
                     _ => {
                         kept = Some(c);
                         break;

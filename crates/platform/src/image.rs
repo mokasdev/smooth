@@ -211,11 +211,12 @@ fn from_monochrome(mask: &Pixels) -> Option<Pixels> {
     }
     let mut bgra = Vec::with_capacity(half);
     for (a, x) in mask.bgra[..half].as_chunks::<4>().0.iter().zip(mask.bgra[half..half * 2].as_chunks::<4>().0) {
-        if a[0] == 0 {
-            bgra.extend_from_slice(&[x[0], x[1], x[2], 255]);
-        } else {
-            bgra.extend_from_slice(&[0, 0, 0, 0]);
-        }
+        bgra.extend_from_slice(&match (a[0], x[0]) {
+            (0, _) => [x[0], x[1], x[2], 255],
+            (_, 0) => [0; 4],
+            // The opposite of whatever is behind it, which nobody knows here. Grey can be seen on light and dark.
+            _ => [128, 128, 128, 255],
+        });
     }
     Some(Pixels { w: mask.w, h, bgra })
 }
@@ -449,15 +450,13 @@ mod tests {
     }
     #[test]
     fn monochrome_icon_uses_and_and_xor_masks() {
-        let mask = Pixels {
-            w: 2,
-            h: 2,
-            // Top row (AND): opaque, transparent. Bottom row (XOR): white, white.
-            bgra: vec![0, 0, 0, 0, 255, 255, 255, 0, 255, 255, 255, 0, 255, 255, 255, 0],
-        };
+        // Opaque white and black, transparent, and what turns the colours behind it around.
+        let (and, xor) = ([0, 0, 255, 255], [255, 0, 0, 255]);
+        let mask = Pixels { w: 4, h: 2, bgra: and.iter().chain(&xor).flat_map(|v| [*v, *v, *v, 0]).collect() };
         let p = from_monochrome(&mask).unwrap();
-        assert_eq!((p.w, p.h), (2, 1));
-        assert_eq!(p.bgra, vec![255, 255, 255, 255, 0, 0, 0, 0]);
+        assert_eq!((p.w, p.h), (4, 1));
+        assert_eq!(p.bgra.as_chunks::<4>().0, [[255; 4], [0, 0, 0, 255], [0; 4], [128, 128, 128, 255]]);
+        assert!(for_dark(&p).is_none() && for_light(&p).is_none(), "it can be seen on both");
         assert!(from_monochrome(&Pixels { w: 2, h: 3, bgra: vec![0; 24] }).is_none());
     }
 }

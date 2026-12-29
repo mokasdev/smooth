@@ -593,8 +593,8 @@ impl App {
                 self.switch(net::Cmd::Hotspot(on));
                 self.dirty |= topic::NET;
             }
-            Act::Vpn(name, on) => {
-                let _ = self.to.net.send(net::Cmd::Vpn(name, on));
+            Act::Vpn(id, on) => {
+                let _ = self.to.net.send(net::Cmd::Vpn(id, on));
             }
             Act::Night(on) => {
                 self.st.night = Some(on);
@@ -675,11 +675,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MuteMicrophones(on));
             }
             Act::MuteApp(exe, on) => {
-                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe.eq_ignore_ascii_case(&exe)) {
+                for s in self.st.sound.sessions.iter_mut().filter(|s| smooth_core::tasks::same_program(&s.exe, &exe)) {
                     s.muted = on;
                 }
                 if let Some(l) = &mut self.st.louder {
-                    if l.exe.eq_ignore_ascii_case(&exe) {
+                    if smooth_core::tasks::same_program(&l.exe, &exe) {
                         l.muted = on;
                     }
                 }
@@ -1062,7 +1062,7 @@ impl App {
             let (x, y, place) = screen.on_desktop(point, at.from);
             // Some programs open their menu with the left button too.
             if c == tray::Click::Right || self.shown.panel.is_none() {
-                self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
+                self.begin_tray_menu(screen.input, t.clone(), tray::owner_pid(&t));
             }
             tray::click(&t, c, x, y, place);
         }

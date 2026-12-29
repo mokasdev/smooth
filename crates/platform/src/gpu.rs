@@ -44,7 +44,9 @@ fn cards(f: &IDXGIFactory1) -> Vec<(u64, Card)> {
         let all = (0..).map_while(|n| f.EnumAdapters1(n).ok()).filter_map(|a| Some((a.GetDesc1().ok()?, a)));
         all.filter(|(d, _)| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
             .map(|(d, a)| {
-                let screens = (0..).map_while(|n| a.EnumOutputs(n).ok()).filter_map(|o| o.GetDesc().ok()).map(|o| o.Monitor.0 as isize).collect();
+                // One that is plugged in but switched off shows nothing, and its number means nothing.
+                let outputs = (0..).map_while(|n| a.EnumOutputs(n).ok()).filter_map(|o| o.GetDesc().ok());
+                let screens = outputs.filter(|o| o.AttachedToDesktop.as_bool()).map(|o| o.Monitor.0 as isize).collect();
                 let id = (d.AdapterLuid.HighPart as u32 as u64) << 32 | d.AdapterLuid.LowPart as u64;
                 (
                     id,
@@ -83,6 +85,8 @@ pub struct Cards {
     open: Option<(Counters, Counters)>,
     /// Out of date once a card or a screen came or went.
     factory: Option<IDXGIFactory1>,
+    /// All there were when the cards were looked at.
+    screens: Vec<isize>,
     /// `None` for what has memory and engines, but draws nothing.
     known: Vec<(u64, Option<Card>)>,
     engines: Engines,
@@ -104,7 +108,10 @@ impl Cards {
         let Some((engines, memory)) = &mut self.open else { return vec![] };
         let mut used: Vec<(u64, u64, u64)> = vec![];
         memory.read([DEDICATED, SHARED], |name, [d, s]| used.extend(memory_of(name).map(|id| (id, d, s))));
-        let stale = self.factory.as_ref().is_none_or(|f| unsafe { !f.IsCurrent().as_bool() });
+        // The factory does not have to say so when a screen moves to another card, as with a dock.
+        let screens: Vec<isize> = crate::util::monitors().iter().map(|m| m.id).collect();
+        let moved = std::mem::replace(&mut self.screens, screens) != self.screens;
+        let stale = moved || self.factory.as_ref().is_none_or(|f| unsafe { !f.IsCurrent().as_bool() });
         if stale || used.iter().any(|u| self.known.iter().all(|k| k.0 != u.0)) {
             // A factory only knows what there was when it was made.
             self.factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
