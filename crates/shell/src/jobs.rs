@@ -687,10 +687,10 @@ struct Page {
 /// A page, asked for at most every five minutes.
 fn fetched(url: &str) -> String {
     static KEPT: Mutex<Vec<Page>> = Mutex::new(vec![]);
-    kept(&KEPT, url, || os::web::get(url).unwrap_or_default())
+    kept(&KEPT, url, || os::web::get(url).ok())
 }
 /// Nobody waits for a page that somebody else is fetching: a server may take very long, and the other limits have nothing to do with it.
-fn kept(pages: &Mutex<Vec<Page>>, url: &str, get: impl FnOnce() -> String) -> String {
+fn kept(pages: &Mutex<Vec<Page>>, url: &str, get: impl FnOnce() -> Option<String>) -> String {
     {
         let mut pages = pages.lock().unwrap();
         match pages.iter_mut().find(|p| p.url == url) {
@@ -699,11 +699,20 @@ fn kept(pages: &Mutex<Vec<Page>>, url: &str, get: impl FnOnce() -> String) -> St
             None => pages.push(Page { url: url.into(), text: String::new(), at: None }),
         }
     }
-    let text = get();
-    if let Some(p) = pages.lock().unwrap().iter_mut().find(|p| p.url == url) {
-        (p.text, p.at) = (text.clone(), Some(Instant::now()));
+    let got = get();
+    let mut pages = pages.lock().unwrap();
+    match got {
+        Some(text) => {
+            if let Some(p) = pages.iter_mut().find(|p| p.url == url) {
+                (p.text, p.at) = (text.clone(), Some(Instant::now()));
+            }
+            text
+        }
+        None => {
+            pages.retain(|p| p.url != url);
+            String::new()
+        }
     }
-    text
 }
 type Dated = (std::time::SystemTime, PathBuf);
 fn orca_file() -> Option<Dated> {
