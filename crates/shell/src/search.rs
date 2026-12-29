@@ -251,6 +251,25 @@ pub fn habit(h: &Hit) -> Option<&str> {
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
 }
+/// Put what was found among the files into the results. Returns whether what is selected has moved.
+pub fn add_files(st: &mut State, files: &[smooth_platform::files::Hit]) -> bool {
+    let others = st.results.iter().filter(|h| !matches!(h.icon, IconRef::File(_))).cloned();
+    let mut v: Vec<Hit> = others.chain(files.iter().map(file_hit)).collect();
+    sort(&mut v);
+    replace(st, v)
+}
+/// Show these results instead. The same one stays selected, wherever it is now. Returns whether it has moved.
+pub fn replace(st: &mut State, v: Vec<Hit>) -> bool {
+    let same = |a: &Hit, b: &Hit| {
+        let other = matches!((&a.act, &b.act), (Act::Window(a), Act::Window(b)) if a != b);
+        !other && (&a.title, &a.sub, &a.icon, a.kind) == (&b.title, &b.sub, &b.icon, b.kind)
+    };
+    let was = st.selected;
+    let at = st.results.get(was).and_then(|h| v.iter().position(|n| same(h, n)));
+    st.selected = at.unwrap_or(was.min(v.len().saturating_sub(1)));
+    st.results = v;
+    st.selected != was
+}
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
@@ -481,6 +500,26 @@ mod tests {
     #[test]
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
+    }
+    #[test]
+    fn what_is_selected_stays_so_when_files_arrive_late() {
+        let mut st = state();
+        let win = |hwnd| smooth_platform::wins::Win { hwnd, title: "Report".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 };
+        st.wins = vec![win(1), win(2)];
+        st.results = results(&st, "report");
+        let file = |n: usize| smooth_platform::files::Hit { name: "report.txt".into(), path: format!(r"C:\{n}\report.txt"), folder: false };
+        let place = |st: &State, h: isize| st.results.iter().position(|r| matches!(r.act, Act::Window(w) if w == h)).unwrap();
+        st.selected = place(&st, 2);
+        add_files(&mut st, &[file(1)]);
+        assert_eq!(st.selected, place(&st, 2), "not the other window of that name");
+        let web = |st: &State| matches!(&st.results[st.selected].act, Act::Url(u) if u.starts_with("http"));
+        st.selected = st.results.len() - 1;
+        assert!(web(&st) && add_files(&mut st, &[file(1), file(2)]) && web(&st));
+        st.selected = st.results.iter().position(|h| h.sub == r"C:\2").unwrap();
+        add_files(&mut st, &[file(3), file(2)]);
+        assert_eq!(st.results[st.selected].sub, r"C:\2");
+        add_files(&mut st, &[]);
+        assert!(st.selected < st.results.len());
     }
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {
