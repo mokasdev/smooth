@@ -1370,7 +1370,7 @@ impl App {
         self.st.drafts[&f].text != before
     }
     pub fn ime(&mut self, ime: win::Ime) {
-        if self.shown.menu.is_some() {
+        if !takes_text(self.shown.menu.as_ref().map(|m| &m.what)) {
             return;
         }
         if self.st.field.is_none() {
@@ -1404,7 +1404,7 @@ impl App {
         if self.key_used || c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
             return;
         }
-        if let Some(m) = self.shown.menu.as_ref().filter(|m| m.what != What::Menu(Menu::Fonts)) {
+        if let Some(m) = self.shown.menu.as_ref().filter(|m| !takes_text(Some(&m.what))) {
             let (letters, monitor) = (m.what == What::Menu(Menu::Letters), m.monitor);
             let l = c.to_uppercase().next().unwrap_or(c);
             if letters && crate::views::start::letters(&self.st).iter().any(|x| x.0 == l) {
@@ -2437,6 +2437,10 @@ fn at_end(t: &TextBox) -> bool {
     t.anchor == t.caret && t.caret == t.len()
 }
 
+/// Whether what is typed goes into a field while this menu is open. Only one of them has a field.
+fn takes_text(menu: Option<&What>) -> bool {
+    menu.is_none_or(|m| *m == What::Menu(Menu::Fonts))
+}
 /// Whether a panel that leaves with the pointer stays while that is there: on itself, or on the island it is about.
 fn stays_with(panel: Option<&What>, slot: Slot) -> bool {
     slot == Slot::Pop || matches!(slot, Slot::Bar(i) if panel.and_then(crate::overlay::panel_owner) == Some(i))
@@ -2523,6 +2527,11 @@ mod tests {
         assert!(!opens_result(&Act::Result(1), Role::Radio(true), 1));
         assert!(!opens_result(&Act::Result(0), Role::Button, 1));
         assert!(opens_result(&Act::Result(1), Role::Button, 1));
+    }
+    #[test]
+    fn only_the_menu_with_a_field_takes_what_is_typed() {
+        assert!(takes_text(None) && takes_text(Some(&What::Menu(Menu::Fonts))));
+        assert!(![Menu::Letters, Menu::Bar, Menu::Keyboard].into_iter().any(|m| takes_text(Some(&What::Menu(m)))));
     }
 
     #[test]

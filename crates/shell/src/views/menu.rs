@@ -584,4 +584,20 @@ mod tests {
         st.drafts.insert(Field::Font, smooth_core::edit::TextBox::new("nope"));
         assert!(names(&st).is_empty());
     }
+    #[test]
+    fn an_input_method_writes_into_the_search_for_a_typeface() {
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        st.fonts = ["Arial", "맑은 고딕", "바탕"].map(String::from).into();
+        st.field = Some(Field::Font);
+        let caret = |st: &State| easel.draw(st, ctx, size(st, &easel.gfx.shared, ctx, &Menu::Fonts), |ui| draw(ui, &Menu::Fonts)).caret.unwrap();
+        let empty = caret(&st);
+        assert!(empty.y > 7.0 && empty.bottom() < 7.0 + FONT_FIND, "where the window of the input method goes");
+        let t = st.drafts.entry(Field::Font).or_default();
+        t.set_preedit("맑", 1);
+        assert!(caret(&st).x > empty.x + 5.0);
+        st.drafts.get_mut(&Field::Font).unwrap().commit_preedit("맑");
+        assert_eq!(font_entries(&st).into_iter().flatten().map(|e| e.1).collect::<Vec<_>>(), ["맑은 고딕"]);
+    }
 }
