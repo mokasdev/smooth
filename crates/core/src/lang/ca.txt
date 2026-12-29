@@ -965,6 +965,7 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+Open folder location = Obre la ubicació de la carpeta
 Every app = Totes
 Test notification = Notificació de prova
 Shows a sample using your current settings = Mostra un exemple amb la configuració actual

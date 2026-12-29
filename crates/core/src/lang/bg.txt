@@ -964,6 +964,7 @@ km/h = км/ч
 10 s = 10 с
 20 s = 20 с
 Auto = Авто
+Open folder location = Отвори местоположението на папката
 Every app = Всички приложения
 Test notification = Тестово известие
 Shows a sample using your current settings = Показва пример с текущите ви настройки

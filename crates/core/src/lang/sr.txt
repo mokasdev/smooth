@@ -964,6 +964,7 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+Open folder location = Otvori lokaciju fascikle
 Every app = Sve aplikacije
 Test notification = Probno obaveštenje
 Shows a sample using your current settings = Prikazuje primer sa vašim trenutnim podešavanjima

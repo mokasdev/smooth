@@ -964,3 +964,4 @@ Every app = Semua aplikasi
 Test notification = Notifikasi uji
 Shows a sample using your current settings = Menampilkan contoh dengan pengaturan Anda saat ini
 Show = Tampilkan
+Open folder location = Buka lokasi folder

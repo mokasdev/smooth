@@ -970,3 +970,4 @@ Auto = تلقائي
 Test notification = إشعار تجريبي
 Shows a sample using your current settings = يعرض مثالاً باستخدام إعداداتك الحالية
 Show = عرض
+Open folder location = فتح موقع المجلد

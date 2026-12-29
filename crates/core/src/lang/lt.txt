@@ -963,6 +963,7 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+Open folder location = Atidaryti aplanko vietą
 Every app = Visos programos
 Test notification = Bandomasis pranešimas
 Shows a sample using your current settings = Rodo pavyzdį su dabartiniais nustatymais

@@ -962,6 +962,7 @@ km/h = กม./ชม.
 10 s = 10 วินาที
 20 s = 20 วินาที
 Auto = อัตโนมัติ
+Open folder location = เปิดตำแหน่งโฟลเดอร์
 Every app = ทุกแอป
 Test notification = การแจ้งเตือนทดสอบ
 Shows a sample using your current settings = แสดงตัวอย่างโดยใช้การตั้งค่าปัจจุบันของคุณ

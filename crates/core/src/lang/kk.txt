@@ -962,6 +962,7 @@ km/h = км/сағ
 10 s = 10 с
 20 s = 20 с
 Auto = Авто
+Open folder location = Бумар қалтасының орнын ашу
 Every app = Әр қолданба
 Test notification = Тесттік хабарландыру
 Shows a sample using your current settings = Ағымдағы параметрлеріңізбен үлгі көрсетеді
