@@ -581,6 +581,18 @@ pub fn elevated(pid: u32) -> bool {
         !ok || e.TokenIsElevated != 0
     }
 }
+/// Whether we have the rights of an administrator while the desktop has only the ordinary ones. Where Windows does not
+/// ask for them (UAC is off), both have the same.
+pub fn raised() -> bool {
+    use windows::Win32::Security::*;
+    unsafe {
+        let (mut t, mut kind, mut n) = (HANDLE::default(), TOKEN_ELEVATION_TYPE::default(), 0);
+        let ok = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).is_ok()
+            && GetTokenInformation(t, TokenElevationType, Some(&mut kind as *mut _ as _), size_of::<TOKEN_ELEVATION_TYPE>() as u32, &mut n).is_ok();
+        let _ = CloseHandle(t);
+        ok && kind == TokenElevationTypeFull
+    }
+}
 
 /// `exclusive`: Windows says that this window has the screen to itself. Asked only when the frame says otherwise.
 fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT, q: RECT, exclusive: impl FnOnce() -> bool) -> bool {

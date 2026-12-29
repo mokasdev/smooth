@@ -517,9 +517,10 @@ impl App {
         self.expect();
         self.close(false);
         self.drop_shot();
+        let link = self.link.clone();
         util::thread("edit", move || {
             vault::lend(&path);
-            apps::draw_on(&path);
+            crate::acts::tell(&link, apps::draw_on(&path), crate::acts::named(&path));
         });
     }
 

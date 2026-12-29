@@ -33,16 +33,33 @@ pub struct At {
 }
 
 /// Open an address, a file or a program, or what stands in for it. Takes a while, so call it on its own thread.
-pub fn launch(tools: &Tools, target: &str) {
+pub fn launch(tools: &Tools, target: &str) -> bool {
     vault::lend(target);
     if let Some((t, words)) = Tool::of(target, std::path::Path::new(target).is_dir()) {
         // One that is gone leaves the work to Windows again.
         if let Some(p) = tools.chosen(t).filter(|p| std::path::Path::new(p).is_file()) {
-            util::run(p, &words, false);
-            return;
+            return util::run(p, &words, false);
         }
     }
-    util::open(target);
+    util::open(target)
+}
+/// Say that something was not opened. Without the rights of an administrator it may only be that somebody has said no
+/// when Windows asked.
+pub fn tell(link: &jobs::Link, opened: bool, name: &str) {
+    if !opened && wins::raised() {
+        link.send(jobs::Msg::NotOpened(name.into()));
+    }
+}
+/// A file without its folders. Of a link only where it leads: the rest may hold a password, as that of a meeting does.
+pub fn named(what: &str) -> &str {
+    match what.split_once(':') {
+        Some((kind, rest)) if kind.len() > 1 && !kind.contains([' ', '\\']) => {
+            let web = ["http", "https"].iter().any(|k| kind.eq_ignore_ascii_case(k));
+            let host = rest.strip_prefix("//").filter(|_| web).and_then(|r| r.split(['/', '?', '#', '\\']).next()).and_then(|h| h.rsplit('@').next());
+            host.filter(|h| !h.is_empty()).unwrap_or(kind)
+        }
+        _ => what.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(what),
+    }
 }
 
 /// Whether an entry of a menu is done at once, without a window or a panel that would want the keyboard.
@@ -194,9 +211,8 @@ impl App {
             Act::Jump(exe, args) => {
                 self.expect();
                 self.close(false);
-                util::thread("launch", move || {
-                    util::run(&exe, &args, false);
-                });
+                let link = self.link.clone();
+                util::thread("launch", move || tell(&link, util::run(&exe, &args, false), named(&exe)));
             }
             Act::Document(id, file) => self.open_files(id, vec![file]),
             Act::NewWindow(id) => self.launch(id, false),
@@ -715,23 +731,24 @@ impl App {
             Act::Terminal(admin) => {
                 self.expect();
                 self.close(false);
+                let link = self.link.clone();
                 util::thread("terminal", move || {
                     // Where Windows has no terminal of its own, there is PowerShell.
                     let own = std::env::var("LOCALAPPDATA").map(|d| d + r"\Microsoft\WindowsApps\wt.exe").ok().filter(|p| std::fs::symlink_metadata(p).is_ok());
-                    util::run(&own.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe")), "", admin);
+                    tell(&link, util::run(&own.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe")), "", admin), tr("Terminal"));
                 });
             }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
                 let shot = u.starts_with("ms-screenclip:");
-                let tools = self.st.cfg.tools.clone();
+                let (link, tools) = (self.link.clone(), self.st.cfg.tools.clone());
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
-                    launch(&tools, &u);
+                    tell(&link, launch(&tools, &u), named(&u));
                 });
             }
             Act::Unlist(p) => {
@@ -742,14 +759,15 @@ impl App {
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                let tools = self.st.cfg.tools.clone();
+                let (link, tools) = (self.link.clone(), self.st.cfg.tools.clone());
                 // How to select a file is different in every program, so another one shows the folder.
                 util::thread("open", move || {
                     vault::lend(&p);
-                    match std::path::Path::new(&p).parent().and_then(|d| d.to_str()) {
+                    let opened = match std::path::Path::new(&p).parent().and_then(|d| d.to_str()) {
                         Some(d) if tools.chosen(Tool::Files).is_some() => launch(&tools, d),
                         _ => util::reveal(&p),
-                    }
+                    };
+                    tell(&link, opened, named(&p));
                 });
             }
             Act::Copy(t) => {
@@ -941,14 +959,15 @@ impl App {
         self.expect();
         self.close(false);
         self.starts(&id);
-        let profile = self.st.profile(&id).cloned();
+        let (link, name, profile) = (self.link.clone(), self.st.app_name(&id), self.st.profile(&id).cloned());
         util::thread("launch", move || {
-            if let Some(p) = profile {
+            let opened = if let Some(p) = profile {
                 let (program, args) = p.start();
-                util::run(&program, &args, admin);
+                util::run(&program, &args, admin)
             } else {
-                apps::launch(&id, admin);
-            }
+                apps::launch(&id, admin)
+            };
+            tell(&link, opened, &name);
         });
     }
     /// Files were dropped on an app: it opens them.
@@ -1193,5 +1212,21 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::named;
+    #[test]
+    fn a_link_is_named_without_what_it_may_hide() {
+        assert_eq!(named("https://zoom.example/j/123?pwd=secret"), "zoom.example");
+        assert_eq!(named("https://me:secret@example.com/a"), "example.com");
+        assert_eq!(named("mailto:me@example.com?body=x"), "mailto");
+        assert_eq!(named("someapp://secret"), "someapp", "it need not be a host there");
+        assert_eq!(named("ms-settings:display"), "ms-settings");
+        assert_eq!(named(r"C:\Users\me\a.txt"), "a.txt");
+        assert_eq!((named(r"D:\"), named(r"\\server\share\")), ("D:", "share"));
+        assert_eq!((named("C:/me/a.txt"), named("notepad")), ("a.txt", "notepad"));
     }
 }

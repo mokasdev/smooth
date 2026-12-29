@@ -1956,8 +1956,8 @@ impl App {
             _ => return,
         };
         self.close(false);
-        let tools = self.st.cfg.tools.clone();
-        util::thread("open", move || crate::acts::launch(&tools, &program));
+        let (link, tools) = (self.link.clone(), self.st.cfg.tools.clone());
+        util::thread("open", move || crate::acts::tell(&link, crate::acts::launch(&tools, &program), crate::acts::named(&program)));
     }
     /// Gather the windows to choose from. `same`: only those of the app in front.
     fn begin_switch(&mut self, back: bool, same: bool) {
