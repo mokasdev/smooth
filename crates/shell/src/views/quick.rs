@@ -356,18 +356,13 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
     let open = |q: Quick| Act::Open(What::Quick(q));
     match t {
         Tile::Network => {
-            let wifi_name = n.wifi_name.as_deref().filter(|s| !s.is_empty());
-            let name = wifi_name.or_else(|| (!n.name.is_empty()).then_some(n.name.as_str())).unwrap_or(tr("Not connected"));
+            let name = if n.name.is_empty() { tr("Not connected") } else { n.wifi_name.as_ref().unwrap_or(&n.name) };
             match n.wifi {
-                Some(on) if n.wireless || wifi_name.is_some() || n.name.is_empty() => {
-                    let glyph = if on {
-                        if n.wireless {
-                            net_glyph(st)
-                        } else {
-                            g::WIFI[n.bars.min(4) as usize]
-                        }
-                    } else {
-                        g::WIFI[0]
+                Some(on) if n.wireless || n.wifi_name.is_some() || n.name.is_empty() => {
+                    let glyph = match n.wifi_name {
+                        _ if !on => g::WIFI[0],
+                        Some(_) => g::WIFI[n.bars.min(4) as usize],
+                        None => net_glyph(st),
                     };
                     wide(ui, r, t, glyph, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(open(Quick::Wifi)))
                 }
@@ -967,6 +962,24 @@ mod tests {
         assert!(matches!(spot.role, Role::Button));
         assert!(matches!(&spot.act, Act::Url(path) if path == &smooth_platform::util::system("DisplaySwitch.exe")));
         assert!(matches!(&spot.alt, Act::Url(url) if url == "ms-settings:display"));
+    }
+    #[test]
+    fn the_network_tile_is_about_wifi_only_when_that_carries_the_connection() {
+        use crate::ui::tests::{screen, state, Easel};
+        let (easel, ctx) = (Easel::new(), screen(1080.0));
+        let mut st = state();
+        st.cfg.quick.tiles = vec![Tile::Network];
+        st.net = smooth_platform::net::Net { online: true, wifi: Some(true), bars: 4, ..Default::default() };
+        let mut tile = |name: &str, wireless, wifi: Option<&str>| {
+            (st.net.name, st.net.wireless, st.net.wifi_name) = (name.into(), wireless, wifi.map(Into::into));
+            let out = easel.draw(&st, ctx, size(&st, ctx, Quick::Main), |ui| draw(ui, Quick::Main));
+            let s = out.spots.into_iter().find(|s| s.label.starts_with("Wi-Fi") || s.label.starts_with(tr("Network"))).unwrap();
+            (matches!(s.act, Act::Wifi(false)), s.label)
+        };
+        assert_eq!(tile("Ethernet", false, None), (false, pair(tr("Network"), "Ethernet")));
+        assert_eq!(tile("Lighthouse", true, None), (true, pair("Wi-Fi", "Lighthouse")));
+        assert_eq!(tile("Tunnel", false, Some("Lighthouse")), (true, pair("Wi-Fi", "Lighthouse")));
+        assert_eq!(tile("", false, None), (true, pair("Wi-Fi", tr("Not connected"))));
     }
     #[test]
     fn every_tile_that_was_chosen_is_there_and_answers() {
