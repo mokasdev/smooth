@@ -81,9 +81,13 @@ pub fn all_desktops() -> (bool, bool) {
     (all("VirtualDesktopTaskbarFilter"), all("VirtualDesktopAltTabFilter"))
 }
 pub fn title(h: isize) -> String {
-    let mut b = [0u16; 512];
-    let n = unsafe { GetWindowTextW(hwnd(h), &mut b) };
-    String::from_utf16_lossy(&b[..n.max(0) as usize])
+    unsafe {
+        let w = hwnd(h);
+        let need = GetWindowTextLengthW(w).max(0) as usize;
+        let mut b = vec![0u16; need.saturating_add(1).clamp(64, 4096)];
+        let n = GetWindowTextW(w, &mut b);
+        String::from_utf16_lossy(&b[..n.max(0) as usize])
+    }
 }
 
 /// A transparent window that lets clicks through.
