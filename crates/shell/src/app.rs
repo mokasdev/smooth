@@ -1506,8 +1506,8 @@ impl App {
             return;
         }
         let readings = smooth_core::devices::together(&st.net.devices, &self.devices.receivers);
-        st.met.extend(readings.iter().map(|r| (r.id.clone(), r.name.clone())));
         let now = self.devices.levels.update(readings, util::now());
+        st.met.extend(now.iter().map(|d| (d.id.clone(), d.name.clone())));
         if st.devices != now {
             st.devices = now;
             // The settings list them too.

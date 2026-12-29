@@ -162,14 +162,18 @@ impl Pace {
 
 /// Devices sleep after seconds, so the last answer is kept for a while.
 #[derive(Default)]
-pub struct Memory(HashMap<String, (Device, i64)>);
+pub struct Memory {
+    met: HashMap<String, (Device, i64)>,
+    /// Which one of its name each device is, from 1.
+    numbers: HashMap<String, (String, usize)>,
+}
 
 impl Memory {
     /// What to show after a look at `now`, the emptiest first and those without a number last. A device that is not among
     /// the readings is gone.
     pub fn update(&mut self, readings: Vec<Reading>, now: i64) -> Vec<Device> {
-        self.0.retain(|id, _| readings.iter().any(|r| r.id == *id));
-        for (d, at) in self.0.values_mut() {
+        self.met.retain(|id, _| readings.iter().any(|r| r.id == *id));
+        for (d, at) in self.met.values_mut() {
             (d.asleep, d.charging) = (true, false);
             d.percent = d.percent.filter(|_| now - *at < KEPT);
         }
@@ -179,19 +183,35 @@ impl Memory {
                 Answer::Step { percent, charging } => (Some(percent), true, charging),
                 Answer::Charging => (None, false, true),
                 Answer::Silent => {
-                    self.0.entry(r.id.clone()).or_insert((Device { id: r.id, name: r.name, kind: r.kind, percent: None, rough: false, charging: false, asleep: true }, now));
+                    self.met.entry(r.id.clone()).or_insert((Device { id: r.id, name: r.name, kind: r.kind, percent: None, rough: false, charging: false, asleep: true }, now));
                     continue;
                 }
             };
             // On its cable and its receiver at once: the cable knows that it is charging.
-            if self.0.get(&r.id).is_some_and(|(d, _)| !d.asleep && d.charging) {
+            if self.met.get(&r.id).is_some_and(|(d, _)| !d.asleep && d.charging) {
                 continue;
             }
-            self.0.insert(r.id.clone(), (Device { id: r.id, name: r.name, kind: r.kind, percent, rough, charging, asleep: false }, now));
+            self.met.insert(r.id.clone(), (Device { id: r.id, name: r.name, kind: r.kind, percent, rough, charging, asleep: false }, now));
         }
-        let mut all: Vec<_> = self.0.values().map(|(d, _)| d.clone()).collect();
+        let mut all: Vec<_> = self.met.values().map(|(d, _)| d.clone()).collect();
+        self.tell_apart(&mut all);
         all.sort_by(|a, b| (a.percent.is_none(), a.percent, &a.name, &a.id).cmp(&(b.percent.is_none(), b.percent, &b.name, &b.id)));
         all
+    }
+    /// Number those that have the same name. Each keeps its number while it is here, whoever else comes or goes.
+    fn tell_apart(&mut self, all: &mut [Device]) {
+        self.numbers.retain(|id, (name, _)| self.met.get(id).is_some_and(|(d, _)| d.name == *name));
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        for d in all {
+            if !self.numbers.contains_key(&d.id) {
+                let taken: Vec<_> = self.numbers.values().filter(|(name, _)| *name == d.name).map(|(_, n)| *n).collect();
+                let free = (1..).find(|n| !taken.contains(n)).unwrap_or(1);
+                self.numbers.insert(d.id.clone(), (d.name.clone(), free));
+            }
+            if let Some((name, n)) = self.numbers.get(&d.id).filter(|(_, n)| *n > 1) {
+                d.name = format!("{name} ({n})");
+            }
+        }
     }
 }
 
@@ -333,6 +353,20 @@ mod tests {
         // One that answers over the air is another one, and between two that sleep nobody can choose.
         assert_eq!(ids(&[two[0].clone(), cable.clone()]).len(), 2);
         assert_eq!(ids(&[at("1", false, Answer::Silent), at("2", false, Answer::Silent), cable]).len(), 3);
+    }
+    #[test]
+    fn two_of_a_name_can_be_told_apart() {
+        let pad = |id: &str| Reading { name: "Pad".into(), ..reading(id, level(50, false)) };
+        let mut m = Memory::default();
+        let mut look = |ids: &[&str]| m.update(ids.iter().map(|id| pad(id)).collect(), 0).into_iter().map(|d| (d.id, d.name)).collect::<BTreeMap<_, _>>().into_values().collect::<Vec<_>>();
+        assert_eq!(look(&["b"]), ["Pad"]);
+        assert_eq!(look(&["a", "b"]), ["Pad (2)", "Pad"], "the first one stays what it was");
+        assert_eq!(look(&["c", "b", "a"]), ["Pad (2)", "Pad", "Pad (3)"]);
+        assert_eq!(look(&["a", "c"]), ["Pad (2)", "Pad (3)"]);
+        assert_eq!(look(&["a", "b", "c"]), ["Pad (2)", "Pad", "Pad (3)"]);
+        // Asleep, it is still here.
+        let now = m.update(vec![Reading { answer: Answer::Silent, ..pad("c") }, reading("Pad 2", level(1, false))], 60);
+        assert_eq!(now.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Pad 2", "Pad (3)"]);
     }
     #[test]
     fn the_emptiest_are_on_the_bar() {

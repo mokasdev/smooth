@@ -218,6 +218,7 @@ path, so no other device is ever opened, and they are only asked for their state
 drivers of [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0), and `core/devices/` those of single makers,
 each with its source. It also puts them together with those of Bluetooth. Devices sleep after seconds, so the last level is kept for half an hour and drawn paler. After that a device stays listed without a
 number for as long as its receiver is there, but not on the bar. Low is said once, and again only after a charge.
+Of several with the same name all but the first have a number, which each keeps while it is there.
 
 One that does not answer at all is left alone for one, two, four and then eight minutes (`Pace`); a receiver that says that its device sleeps
 is asked every minute, for that wakes nobody. A receiver of Logitech can have six devices. They say themselves what they are, with questions
