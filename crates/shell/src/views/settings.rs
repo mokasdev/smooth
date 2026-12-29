@@ -498,7 +498,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Devices => &["status.devices", "status.low_battery"],
         Page::Feeds => &["weather.units", "weather.air"],
-        Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
+        Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember", "api.on", "api.private"],
         Page::About => &["general.updates"],
     }
 }
@@ -1434,6 +1434,14 @@ fn privacy(l: &mut List) {
         &tr("And up to {} pictures").replace("{}", &Stash::pictures(cfg.feeds.remember).to_string()),
         picks!(cfg.feeds.remember, feeds.remember; "50" => 50, "150" => 150, "500" => 500),
     );
+    l.section(tr("Other programs"));
+    l.toggle(tr("Let other programs in"), tr("Scripts and AI assistants on this PC may use to-dos, events, music and settings"), cfg.api.on, |c| c.api.on ^= true);
+    if cfg.api.on {
+        l.toggle(tr("Private things too"), tr("Copied things, notifications, window titles and screen time"), cfg.api.private, |c| c.api.private ^= true);
+        if let Ok(exe) = std::env::current_exe() {
+            l.button("Claude Code", tr("A command that connects it to Smooth"), tr("Copy"), Act::Copy(format!("claude mcp add smooth -- \"{}\" --mcp", exe.display())));
+        }
+    }
     l.section(tr("What goes online"));
     l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
     l.note(tr("Lyrics come from lrclib.net, also only if you switch them on. It is told the title and the artist of each song, once."));

@@ -347,6 +347,7 @@ pub struct Config {
     pub feeds: Feeds,
     pub ai: Ai,
     pub tools: Tools,
+    pub api: Api,
 }
 
 /// Something of Windows another program can stand in for.
@@ -1166,6 +1167,15 @@ impl General {
         ((Self::SIZE_MIN + (Self::SIZE_MAX - Self::SIZE_MIN) * v) / 5.0).round() * 5.0
     }
 }
+/// What other programs may do, see `api`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Api {
+    pub on: bool,
+    /// Copied things, notifications, windows and screen time too.
+    pub private: bool,
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -1484,6 +1494,7 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
             tools: section(&t, "tools"),
+            api: section(&t, "api"),
         };
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
