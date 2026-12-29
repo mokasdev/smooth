@@ -240,7 +240,9 @@ impl App {
             Act::HideApp(id) => {
                 let profile = self.st.profile(&id).cloned();
                 self.set(|c| {
-                    c.bar.hidden_apps.push(id.clone());
+                    if !c.bar.hidden_apps.contains(&id) {
+                        c.bar.hidden_apps.push(id.clone());
+                    }
                     c.bar.profiles.extend(profile.map(|p| (id, p)));
                 });
             }

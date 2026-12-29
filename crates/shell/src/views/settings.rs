@@ -965,7 +965,18 @@ fn apps(l: &mut List) {
             Some(Aside::ClickThrough) => tr("Lets clicks through"),
             None => "",
         };
-        l.switch(&st.app_name(id), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.always_show.retain(|x| *x != k) } else { c.bar.always_show.push(k.clone()) })));
+        l.switch(
+            &st.app_name(id),
+            sub,
+            on,
+            Act::Set(Rc::new(move |c| {
+                if on {
+                    c.bar.always_show.retain(|x| *x != k);
+                } else if !c.bar.always_show.contains(&k) {
+                    c.bar.always_show.push(k.clone());
+                }
+            })),
+        );
     }
 }
 
