@@ -78,6 +78,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(Menu::End(p)) => menu::ending(st, p),
         What::Menu(Menu::Reset(p)) => settings::reset(*p).0.into(),
+        What::Menu(Menu::GlassWarning) => tr("Liquid Glass").into(),
         What::Menu(Menu::Keyboard) => tr("Keyboard language").into(),
         What::Menu(Menu::Desktops) => tr("Virtual desktops").into(),
         What::Menu(_) => tr("Menu").into(),
@@ -190,7 +191,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are another list, and the panel changes size: a page change.
-        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
+        What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), st.apps_folder.clone().unwrap_or_default()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),

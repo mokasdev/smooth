@@ -195,8 +195,17 @@ method writes (あ or A) has to be asked of the other window; that waits 100 ms 
 Windows keeps the battery of a headset, and of anything with the battery service of Bluetooth, as a property of a device that its driver has made.
 Reading it asks nothing of the device itself. `core/bluetooth.rs` finds out which device that belongs to: both carry the same container number, and only
 without one the names decide. It is read when the quick settings open. While there are rings on the bar, Windows also tells when a device comes or
-goes, and the levels are read then and every ten minutes. Without the rings nothing listens. What makers send in their own way, mostly
-to a receiver in a USB port, is not known to Windows and not shown.
+goes, and the levels are read then and every ten minutes. Without the rings nothing listens.
+
+What makers send in their own way, mostly to a receiver in a USB port, is not known to Windows. `platform/devices.rs` asks the receivers it
+knows, once a minute while the rings are on, and not while the screen is off or a game runs. They are found by the vendor and product in their
+path, so no other device is ever opened, and they are only asked for their state. `core/devices.rs` has the two protocols, which follow the
+drivers of [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0). It also puts them together with those of
+Bluetooth. Devices sleep after seconds, so the last level is kept for half an hour and drawn paler. After that a device stays listed without a
+number for as long as its receiver is there, but not on the bar. Low is said once, and again only after a charge.
+
+A new receiver is a line in `RECEIVERS`, a function that asks, and a test of its frames. Try it with
+`cargo run -p smooth-platform --example probe -- receivers`.
 
 ## Sticks and disks
 
@@ -312,6 +321,13 @@ A program can take its window off the taskbar with `ITaskbarList::DeleteTab`, wh
 goes by a list of its own that nobody can read, so the two may disagree. `wins.rs` says why a window should be left out, and `shown` in
 `core/tasks.rs` decides: it stays out unless its app is in `always_show`. The same goes for windows that let clicks through. Tool windows and
 windows that belong to another one are never offered.
+
+## Other programs
+
+`core/api.rs` lists the methods with their parameters, checks requests, and speaks JSON-RPC and the Model Context Protocol; it is the only place that knows either.
+`platform/pipe.rs` carries lines over a named pipe that exists only while the setting is on, and whose only visitor may be its owner. `shell/api.rs` answers on the
+thread of the interface. `smooth --mcp` and `smooth --api` are clients of the same pipe. Whatever cannot be taken back, or could give a program more rights than it has, is
+not on the list.
 
 ## Hiding
 

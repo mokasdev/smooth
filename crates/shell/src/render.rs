@@ -11,6 +11,7 @@ use smooth_core::bluetooth::DeviceKind;
 use smooth_core::color::{rgb, Color, Contrast};
 use smooth_core::config::{Agents, AppsAs, AtRest, Backing, Config, Edge, Engine, Island, Layout, Several, Showing, StartButton, StartSize};
 use smooth_core::date::{minutes, Date};
+use smooth_core::devices;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Day, Hour, Sky, Town, Weather};
 use smooth_core::i18n::tr;
@@ -129,7 +130,15 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// Words made up for the picture.
 fn sing(st: &mut State) {
-    let words = ["Lamps along the harbour", "Swaying in the rain", "", "Somebody is humming", "Waiting for a train", "All the windows glowing", "Someone waves goodbye"];
+    let words = [
+        "Lamps along the harbour",
+        "Swaying in the rain",
+        "",
+        "Somebody is humming softly by the window as the last train rolls in",
+        "Waiting for a train",
+        "All the windows glowing",
+        "Someone waves goodbye",
+    ];
     st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line { at: 70.0 + 6.0 * i as f64, text: w.to_string() }).collect());
     st.cfg.pill.lyrics = true;
     if let Some(t) = &mut st.track {
@@ -232,6 +241,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-used" => {
+            let day = st.today();
+            for (i, a) in st.apps.iter().enumerate() {
+                st.screen.add(day, &a.id, 60 * (st.apps.len() - i) as i64);
+            }
+            st.cfg.search.most_used = true;
+            What::Start
+        }
         "start-small" => {
             st.cfg.search.start_size = StartSize::Small;
             What::Start
@@ -248,6 +265,28 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.apps[i].folder = "Accessories".into();
             }
             st.open_folders.insert("Accessories".into());
+            What::Start
+        }
+        "start-grid-folders" | "start-grid-folder" => {
+            (st.cfg.search.apps_as, st.cfg.search.folders, st.cfg.search.recent) = (AppsAs::Grid, true, false);
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+            }
+            if name == "start-grid-folder" {
+                st.apps_folder = Some("Accessories".into());
+            }
+            What::Start
+        }
+        "start-pinned-windows-folder" => {
+            (st.cfg.search.apps_as, st.cfg.search.folders, st.cfg.search.recent) = (AppsAs::Grid, true, false);
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+                st.apps[i].folder_path = std::env::temp_dir().to_string_lossy().into_owned();
+            }
+            let ids: Vec<String> = [2, 3, 4].iter().map(|&i| st.apps[i].id.clone()).collect();
+            let mut pins = st.start_pins();
+            pins.set_windows_folder("Accessories", &ids, true);
+            st.cfg.bar.start_pins = Some(pins);
             What::Start
         }
         "start-folders" | "start-folder" | "start-rename" => {
@@ -274,6 +313,52 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             d.aim(Some(if name == "start-new-folder" { Zone::Over(1) } else { Zone::Between(1) }), false);
             d.arm();
             st.pin_drag = Some(d);
+            What::Start
+        }
+        "start-phone" => {
+            st.phone = PhoneState {
+                device_name: "Galaxy S23 FE".into(),
+                connected: true,
+                battery: Some(73),
+                bluetooth: true,
+                screen_url: Some("ms-phone:remoting".into()),
+                screen_thumb: None,
+                calls_url: "ms-phone:calling".into(),
+                messages_url: "ms-phone:messages".into(),
+                photos_url: "ms-phone:photos".into(),
+                files_url: "ms-phone:filetransfer".into(),
+                open_url: "ms-phone:".into(),
+                settings_url: "ms-phone:settings?target=StartMenu".into(),
+                recent: vec![
+                    PhoneRecent {
+                        kind: smooth_core::phone::RecentKind::Message,
+                        title: "Mum".into(),
+                        sub: "See you at six".into(),
+                        tip: String::new(),
+                        url: "ms-phone:messages".into(),
+                        round: true,
+                        thumb: None,
+                    },
+                    PhoneRecent {
+                        kind: smooth_core::phone::RecentKind::Call,
+                        title: "Ola".into(),
+                        sub: "Mobile · 12:40".into(),
+                        tip: String::new(),
+                        url: "ms-phone:calling".into(),
+                        round: true,
+                        thumb: None,
+                    },
+                    PhoneRecent {
+                        kind: smooth_core::phone::RecentKind::Photo,
+                        title: "IMG_2041.jpg".into(),
+                        sub: "Today".into(),
+                        tip: String::new(),
+                        url: "ms-phone:photos".into(),
+                        round: false,
+                        thumb: None,
+                    },
+                ],
+            };
             What::Start
         }
         "search" => {
@@ -482,6 +567,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-system" => What::Menu(Menu::System),
         "menu-letters" => What::Menu(Menu::Letters),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-apps-folder" => {
+            st.cfg.search.folders = true;
+            for i in [2, 3, 4] {
+                st.apps[i].folder = "Accessories".into();
+                st.apps[i].folder_path = std::env::temp_dir().to_string_lossy().into_owned();
+            }
+            What::Menu(Menu::AppsFolder("Accessories".into()))
+        }
         "menu-language" => What::Menu(Menu::Language),
         "menu-calendar" => What::Menu(Menu::Calendar),
         "menu-calendars" => What::Menu(Menu::SecondCalendar),
@@ -574,11 +667,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: true });
                     }
                     "volume" => st.volume_until = Some(soon),
-                    "louder" => (st.volume_until, st.louder) = (Some(soon), st.tasks.iter().find(|t| !t.windows.is_empty()).map(|t| (t.id.clone(), 0.4))),
+                    "louder" => {
+                        (st.volume_until, st.louder) = (Some(soon), st.tasks.iter().find(|t| !t.windows.is_empty()).map(|t| Louder { app: t.id.clone(), exe: t.id.clone(), volume: 0.4, muted: false }))
+                    }
                     "keyboard" => st.keyboard_until = Some(soon),
                     "caps" => st.hint = Some(Hint { glyph: g::KEYBOARD, what: "Caps Lock".into(), how: tr("On"), until: soon }),
                     "output" => st.hint = Some(Hint { glyph: g::HEADPHONES, what: "Headphones (WH-900)".into(), how: "", until: soon }),
-                    "light" => st.light = Some((0.7, soon)),
+                    "light" => st.light = Some(Light { level: 0.7, monitor: None, until: soon }),
                     "greeting" | "date" | "weather" | "words" | "dot" => {
                         quiet(st);
                         st.cfg.pill.words = "Back at two".into();
@@ -856,6 +951,22 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                 if let Some(c) = o.caret {
                     p.fill(c, 0.8, st.pal.accent);
                 }
+                if let (Some(lyric), Some(track)) = (o.lyric, st.music()) {
+                    let now = track.now();
+                    let width = p.area().w;
+                    let local = |r: Rect| if st.rtl { r.mirror(width) } else { r };
+                    p.mirror(st.rtl);
+                    for ((row, rtl), start, end) in lyric.timed_rows() {
+                        let w = row.w * Lyric::fraction(now, start, end);
+                        if w > 0.0 {
+                            let x = if rtl { row.right() - w } else { row.x };
+                            p.clip(local(rect(x, row.y, w, row.h)));
+                            p.text(&lyric.text, local(lyric.r), lyric.style);
+                            p.unclip();
+                        }
+                    }
+                    p.mirror(false);
+                }
             });
             p.unclip();
         }
@@ -1106,6 +1217,12 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.desks.shown = 1;
     st.wifi_ask = Some("Library".into());
     st.battery = Some(os::power::Battery { percent: 78, charging: false, plugged: false, saver: false, minutes: Some(312) });
+    let said = |id: &str, name: &str, kind, answer| devices::Reading { id: id.into(), name: name.into(), kind, answer };
+    let others =
+        [said("mouse", "VXE Dragonfly R1", DeviceKind::Mouse, devices::Answer::Level { percent: 64, charging: true }), said("pad", "8BitDo Ultimate 2", DeviceKind::Gamepad, devices::Answer::Silent)];
+    st.devices = devices::Memory::default().update(devices::of_bluetooth(&st.net.devices).chain(others).collect(), 0);
+    st.cfg.status.devices = true;
+    st.met = st.devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
     st.screens = vec![os::power::Screen { monitor: 1, level: 0.7 }];
     st.displays = [(1, "DELL U2723QE"), (2, "LG ULTRAGEAR (1)"), (3, "LG ULTRAGEAR (2)")].map(|(monitor, name)| Display { monitor, key: name.into(), name: name.into() }).to_vec();
     st.bars = vec![1, 2, 3];
@@ -1166,10 +1283,10 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.stash.push(k, utc - t, None);
     }
     st.stash.items[1].pinned = true;
-    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
+    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { id: 0, text: t.0.into(), done: t.1, day }).collect();
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false, link: None };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
-    st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
+    st.own = vec![OwnEvent { id: 0, title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
         temp: 17.0,
         feels: 15.4,

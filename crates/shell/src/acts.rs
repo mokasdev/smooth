@@ -7,7 +7,7 @@ use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use crate::win;
 use smooth_core::agents::Maker;
-use smooth_core::config::{Island, Several, Tool, Tools};
+use smooth_core::config::{AppsAs, Island, Several, Tool, Tools};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::layout::Seat;
@@ -78,6 +78,8 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::EndProgram(_)
             | Act::Set(_)
             | Act::Hush(..)
+            | Act::EnableLiquidGlass
+            | Act::ToggleGlassOptions
             | Act::Only(_)
             | Act::RestartExplorer
             | Act::Keyboard(_)
@@ -237,7 +239,13 @@ impl App {
                 self.arrange(|p| p.set_pin(&id, on));
             }
             Act::StartTile(Tile::App(id)) => self.launch(id, false),
-            Act::StartTile(Tile::Folder(id)) => self.show_folder(Some(id)),
+            Act::StartTile(Tile::Folder(id)) => {
+                // A folder of the Windows menu opens where its apps are now, like in All apps.
+                match self.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(id)).filter(|f| f.windows).map(|f| f.name.clone()) {
+                    Some(name) => self.show_apps_folder(Some(name)),
+                    None => self.show_folder(Some(id)),
+                }
+            }
             Act::EditFolder(id) => {
                 self.show_folder(Some(id));
                 let Some(f) = self.st.start_folder() else { return };
@@ -248,10 +256,22 @@ impl App {
             }
             Act::TakePins => jobs::start_pins(&self.link),
             Act::AppFolder(name) => {
-                if !self.st.open_folders.remove(&name) {
-                    self.st.open_folders.insert(name);
+                if self.st.cfg.search.apps_as == AppsAs::Grid || self.st.start_pins().windows_folder(&name).is_some() {
+                    self.show_apps_folder(Some(name));
+                } else {
+                    if !self.st.open_folders.remove(&name) {
+                        self.st.open_folders.insert(name);
+                    }
+                    self.dirty |= topic::VIEW;
                 }
-                self.dirty |= topic::VIEW;
+            }
+            Act::AppFolderBack => self.show_apps_folder(None),
+            Act::AppsFolderPin(name, on) => {
+                let apps = crate::views::start::folder_apps(&self.st, &name).filter(|_| on).unwrap_or_default();
+                let apps: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
+                self.arrange(|p| {
+                    p.set_windows_folder(&name, &apps, on);
+                });
             }
             Act::Letter(l) => self.go_to_letter(at.monitor, l, false),
             Act::Ungroup(id) => self.arrange(|p| p.ungroup(id)),
@@ -644,6 +664,10 @@ impl App {
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                if self.st.volume_until.is_some() {
+                    self.st.volume_until = Some(Instant::now() + crate::input::LEVEL);
+                    self.dirty |= topic::PILL;
+                }
                 self.dirty |= topic::SOUND;
             }
             // Shown only once it is true: somebody relies on not being heard.
@@ -651,8 +675,17 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MuteMicrophones(on));
             }
             Act::MuteApp(exe, on) => {
-                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
+                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe.eq_ignore_ascii_case(&exe)) {
                     s.muted = on;
+                }
+                if let Some(l) = &mut self.st.louder {
+                    if l.exe.eq_ignore_ascii_case(&exe) {
+                        l.muted = on;
+                    }
+                }
+                if self.st.volume_until.is_some() {
+                    self.st.volume_until = Some(Instant::now() + crate::input::LEVEL);
+                    self.dirty |= topic::PILL;
                 }
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
                 self.dirty |= topic::SOUND;
@@ -783,6 +816,14 @@ impl App {
             }
             Act::Here => jobs::here(&self.link),
             Act::Set(f) => self.set(|c| f(c)),
+            Act::EnableLiquidGlass => {
+                self.close(false);
+                self.set(|c| c.look.material = smooth_core::config::Material::Glass);
+            }
+            Act::ToggleGlassOptions => {
+                self.st.glass_options = !self.st.glass_options;
+                self.dirty |= topic::VIEW;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -985,7 +1026,7 @@ impl App {
             }
         });
     }
-    fn timer(&mut self, t: Timer) {
+    pub fn timer(&mut self, t: Timer) {
         self.st.timer = Some(t);
         self.timer_changed();
         if self.panel() == Some(&What::Start) {
@@ -1045,12 +1086,12 @@ impl App {
             self.after(Tick::Save, 500);
         }
     }
-    fn todos_changed(&mut self) {
+    pub fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    fn events_changed(&mut self) {
+    pub fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
@@ -1065,6 +1106,17 @@ impl App {
             self.show_folder(None);
         }
     }
+    /// Go into a folder of all apps in the grid, or back out of it. The search field stays: what is typed
+    /// there is looked for among all apps, as outside the folder.
+    pub fn show_apps_folder(&mut self, name: Option<String>) {
+        self.show_focus(None);
+        self.set_field(Some(Field::Search));
+        self.st.apps_folder = name;
+        self.shown.tip = None;
+        self.cancel(Tick::Tip);
+        self.dirty |= topic::VIEW;
+    }
+
     pub fn show_folder(&mut self, id: Option<u32>) {
         self.show_focus(None);
         self.set_field(id.is_none().then_some(Field::Search));
@@ -1090,13 +1142,14 @@ impl App {
                 let page = if f == Field::Agenda { self.st.day } else { today };
                 let Some(e) = quickadd::parse(&text, today, page) else { return };
                 let day = e.day;
+                let id = self.st.fresh_id();
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
-                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.st.todos.push(Todo { id, text: e.title, done: false, day });
                         self.todos_changed();
                     }
                     (_, m) => {
-                        self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
+                        self.st.own.push(OwnEvent { id, title: e.title, start: day.at(m.unwrap_or(0)) });
                         self.events_changed();
                         if f == Field::Todo {
                             self.st.day = day;

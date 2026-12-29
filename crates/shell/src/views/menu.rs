@@ -124,7 +124,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             let listed = !st.apps.iter().any(|a| a.id == *id && a.uninstalls);
-            if st.cfg.search.all_apps && listed && !start.contains(id) {
+            if (st.cfg.search.all_apps || st.cfg.search.most_used) && listed && !start.contains(id) {
                 let (k, hidden) = (id.clone(), st.cfg.search.hidden.contains(id));
                 let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| if hidden { c.search.hidden.retain(|x| *x != k) } else { c.search.hidden.push(k.clone()) }));
                 v.push(if hidden { i(g::APPS, tr("Show again"), act) } else { i(g::HIDE, tr("Hide from Start"), act) });
@@ -138,6 +138,20 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         Menu::Letters => vec![],
         Menu::StartFolder(id) => {
             vec![i(g::FOLDER, tr("Open folder"), Act::StartTile(smooth_core::start::Tile::Folder(*id))), i(g::EDIT, tr("Rename"), Act::EditFolder(*id)), i(g::APPS, tr("Ungroup"), Act::Ungroup(*id))]
+        }
+        Menu::AppsFolder(name) => {
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::AppFolder(name.clone()))];
+            // Folders of one name are shown as one; then there is no single place to open.
+            let apps = super::start::folder_apps(st, name).unwrap_or_default();
+            if let Some(at) = apps.first().map(|a| &a.folder_path).filter(|at| apps.iter().all(|a| a.folder_path == **at) && std::path::Path::new(at).is_dir()) {
+                v.push(i(g::FOLDER, tr("Open folder location"), Act::Url(at.clone())));
+            }
+            if st.start_pins().windows_folder(name).is_some() {
+                v.push(i(g::UNPIN, tr("Unpin"), Act::AppsFolderPin(name.clone(), false)));
+            } else {
+                v.push(i(g::PIN, tr("Pin to Start"), Act::AppsFolderPin(name.clone(), true)));
+            }
+            v
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
@@ -156,6 +170,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let does = Act::Set(std::rc::Rc::new(move |c| *c = c.reset(&keys)));
             vec![says(QUESTION, what.into()), says(NOTE, tr("What you pinned, hid or named stays").into()), None, bad(g::RESTART, tr("Reset"), does), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
+        Menu::GlassWarning => vec![
+            says(QUESTION, tr("Liquid Glass uses more GPU & RAM").into()),
+            says(NOTE, tr("Uses a hardware D3D11 shader; blur uses less memory.").into()),
+            None,
+            i(g::SETTINGS, tr("Enable Liquid Glass"), Act::EnableLiquidGlass),
+            i(g::CLOSE, tr("Cancel"), Act::None),
+        ],
         Menu::End(p) => {
             let lost = says(NOTE, tr("What is not saved in it is lost").into());
             vec![says(QUESTION, ending(st, p)), lost, None, bad(g::STOP, tr("End task"), Act::EndProgram(p.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
@@ -583,5 +604,37 @@ mod tests {
 
         st.drafts.insert(Field::Font, smooth_core::edit::TextBox::new("nope"));
         assert!(names(&st).is_empty());
+    }
+    #[test]
+    fn a_folder_of_all_apps_opens_and_shows_where_it_is() {
+        let mut st = crate::ui::tests::state();
+        st.cfg.search.folders = true;
+        let at = |name: &str, folder_path: &str| smooth_platform::apps::App { id: name.into(), name: name.into(), folder: "Tools".into(), folder_path: folder_path.into(), ..Default::default() };
+        st.apps = vec![at("Alpha", r"C:\SmoothNoSuchFolder"), at("Beta", r"C:\SmoothNoSuchFolder")];
+        let ctx = crate::ui::tests::screen(1080.0);
+        let shown = |st: &State| items(st, ctx, &Menu::AppsFolder("Tools".into())).into_iter().flatten().map(|i| (i.label, i.act)).collect::<Vec<_>>();
+        let v = shown(&st);
+        assert_eq!(v.len(), 2, "without a place on disk there is nothing to show, but the folder can still be pinned");
+        assert_eq!(v[0].0, tr("Open"));
+        assert!(matches!(&v[0].1, Act::AppFolder(name) if name == "Tools"), "Open goes into the folder");
+        assert_eq!(v[1].0, tr("Pin to Start"));
+        assert!(matches!(&v[1].1, Act::AppsFolderPin(name, true) if name == "Tools"));
+        let there = std::env::temp_dir().to_string_lossy().into_owned();
+        st.apps[1].folder_path = there.clone();
+        assert_eq!(shown(&st).len(), 2, "two places are none");
+        st.apps[0].folder_path = String::new();
+        assert_eq!(shown(&st).len(), 2, "nor is one that is not certain");
+        st.apps[0].folder_path = there.clone();
+        let v = shown(&st);
+        assert_eq!(v.len(), 3, "with a place that is there, the folder can be opened where it is");
+        assert_eq!(v[1].0, tr("Open folder location"));
+        assert!(matches!(&v[1].1, Act::Url(at) if *at == there));
+        let mut pins = smooth_core::start::StartPins::default();
+        assert!(pins.set_windows_folder("Tools", &["Alpha".into(), "Beta".into()], true));
+        st.cfg.bar.start_pins = Some(pins);
+        let v = shown(&st);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[2].0, tr("Unpin"), "a pinned folder is taken back from the same menu");
+        assert!(matches!(&v[2].1, Act::AppsFolderPin(name, false) if name == "Tools"));
     }
 }

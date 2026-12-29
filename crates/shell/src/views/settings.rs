@@ -1,5 +1,5 @@
 //! Settings. Each page is a list of rows; every change applies at once.
-use super::bar::{limit, utc};
+use super::bar::{device_ring, device_state, limit, utc};
 use super::welcome::mark;
 use crate::ask::{Outcome, Who};
 use crate::state::*;
@@ -34,6 +34,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
+        Page::Devices => (g::MOUSE, tr("Devices")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
@@ -237,6 +238,14 @@ impl List<'_, '_, '_> {
         let color = self.ui.c.text;
         self.ui.right(label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
     }
+    fn collapse(&mut self, title: &str, sub: &str, open: bool, act: Act) {
+        if let Some(r) = self.card(title, sub, 28.0) {
+            let q = r.inset(ROW_PAD, 0.0);
+            let ch = if open { g::DOWN } else { g::RIGHT };
+            self.ui.p.icon(ch, rect(q.right() - 18.0, q.cy() - 9.0, 18.0, 18.0), 13.0, self.ui.c.dim);
+            self.ui.spot(r, title, ROW_RADIUS, act);
+        }
+    }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
         if let Some(q) = self.row(title, sub, w) {
@@ -358,11 +367,20 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Look => &[
             "look.theme",
+            "look.material",
             "look.glass",
             "look.tint",
             "look.shadows",
             "look.corners",
             "look.border",
+            "look.glass_refraction",
+            "look.glass_depth",
+            "look.glass_dispersion",
+            "look.glass_frost",
+            "look.glass_light_angle",
+            "look.glass_light_intensity",
+            "look.glass_splay",
+            "look.glass_border",
             "look.accent",
             "look.font",
             "look.animations",
@@ -410,7 +428,6 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "status.calendar",
             "status.hidden",
             "status.battery_percent",
-            "status.devices",
             "status.keyboard",
             "status.keyboard_pill",
             "pill.at_rest",
@@ -469,7 +486,9 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.start_at",
             "search.start_size",
             "search.pinned",
+            "search.most_used",
             "search.recent",
+            "search.phone_link",
             "search.places",
             "search.all_apps",
             "search.apps_as",
@@ -493,10 +512,11 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.shots",
             "alerts.downloads",
         ],
-        Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
+        Page::Keys => &["general.win_key", "general.alt_tab", "general.touchpad_switch", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
+        Page::Devices => &["status.devices", "status.low_battery"],
         Page::Feeds => &["weather.units", "weather.air"],
-        Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
+        Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember", "api.on", "api.private"],
         Page::About => &["general.updates"],
     }
 }
@@ -531,6 +551,7 @@ fn page_rows(l: &mut List, p: Page) {
         Page::Alerts => alerts(l),
         Page::Keys => keys(l),
         Page::Ai => ai(l),
+        Page::Devices => devices(l),
         Page::Feeds => feeds(l),
         Page::Privacy => privacy(l),
         Page::About => about(l),
@@ -588,6 +609,27 @@ fn look(l: &mut List) {
     } else {
         l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
         if st.look.transparency {
+            l.choose(
+                tr("Material"),
+                if cfg.look.material == Material::Glass { tr("Liquid Glass with bevel refraction, dispersion and directional light") } else { tr("Classic frosted blur surface") },
+                &[
+                    (tr("Blur").to_string(), cfg.look.material == Material::Blur, Act::Set(Rc::new(|c: &mut Config| c.look.material = Material::Blur))),
+                    (tr("Glass").to_string(), cfg.look.material == Material::Glass, if cfg.look.material == Material::Glass { Act::None } else { Act::Open(What::Menu(Menu::GlassWarning)) }),
+                ],
+            );
+            if cfg.look.material == Material::Glass {
+                l.collapse(tr("Liquid Glass options"), tr("Refraction, depth, dispersion, frost, light and splay"), st.glass_options, Act::ToggleGlassOptions);
+                if st.glass_options {
+                    l.amount(tr("Refraction"), &percent(cfg.look.glass_refraction), cfg.look.glass_refraction / 100.0, Slide::GlassRefraction);
+                    l.amount(tr("Depth"), &format!("{:.0} px", cfg.look.glass_depth), (cfg.look.glass_depth - 4.0) / 56.0, Slide::GlassDepth);
+                    l.amount(tr("Dispersion"), &percent(cfg.look.glass_dispersion), cfg.look.glass_dispersion / 100.0, Slide::GlassDispersion);
+                    l.amount(tr("Frost"), &format!("{:.1}", cfg.look.glass_frost), cfg.look.glass_frost / 24.0, Slide::GlassFrost);
+                    l.amount(tr("Light angle"), &format!("{:.0}°", cfg.look.glass_light_angle), (cfg.look.glass_light_angle + 180.0) / 360.0, Slide::GlassLightAngle);
+                    l.amount(tr("Light intensity"), &percent(cfg.look.glass_light_intensity), cfg.look.glass_light_intensity / 100.0, Slide::GlassLightIntensity);
+                    l.amount(tr("Splay"), &percent(cfg.look.glass_splay), cfg.look.glass_splay / 100.0, Slide::GlassSplay);
+                    l.amount(tr("Glass border"), &percent(cfg.look.glass_border), cfg.look.glass_border / 100.0, Slide::GlassBorder);
+                }
+            }
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
@@ -833,7 +875,8 @@ fn islands(l: &mut List) {
         if i == Island::Desktops && now.is_some() {
             l.pick(tr("On the desktops island"), "", picks!(cfg.bar.desktops, bar.desktops; tr("Dots") => Desks::Dots, tr("Numbers") => Desks::Numbers));
         }
-        if i == Island::Wallpaper && now.is_some() {
+        // Without that island too: the colours of the glass come from its picture as well.
+        if i == Island::Wallpaper {
             l.toggle("Wallpaper Engine", tr("Show Wallpaper Engine projects in the Wallpaper menu"), cfg.bar.wallpaper_engine, |c| c.bar.wallpaper_engine ^= true);
         }
     }
@@ -881,9 +924,7 @@ fn islands(l: &mut List) {
             );
         }
     }
-    if st.net.bluetooth.is_some() {
-        l.toggle(tr("Batteries of devices"), tr("A small ring for each one that is connected over Bluetooth"), cfg.status.devices, |c| c.status.devices ^= true);
-    }
+    l.button(tr("Batteries of devices"), "", tr("Choose"), Act::Open(What::Settings(Page::Devices)));
     if !super::bar::opens_quick(st) {
         l.note(tr("Right-click the bar to open the quick settings."));
     }
@@ -1116,14 +1157,16 @@ fn search(l: &mut List) {
     if cfg.search.pinned {
         l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
     }
+    l.toggle(tr("Show most used apps"), tr("By screen time in the last 7 days, without the pinned ones"), cfg.search.most_used, |c| c.search.most_used ^= true);
     l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+    l.toggle(tr("Phone Link"), tr("Show phone companion beside Start"), cfg.search.phone_link, |c| c.search.phone_link ^= true);
     l.toggle(tr("Folders beside the power button"), tr("Documents, downloads and pictures"), cfg.search.places, |c| c.search.places ^= true);
     l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
     if cfg.search.all_apps {
         l.pick(tr("Arrange all apps"), "", picks!(cfg.search.apps_as, search.apps_as; tr("Grid") => AppsAs::Grid, tr("List") => AppsAs::List));
-        if cfg.search.apps_as == AppsAs::List {
-            l.toggle(tr("Folders of the Windows menu"), tr("Apps that Windows keeps together stay together"), cfg.search.folders, |c| c.search.folders ^= true);
-        }
+        l.toggle(tr("Folders of the Windows menu"), tr("Apps that Windows keeps together stay together"), cfg.search.folders, |c| c.search.folders ^= true);
+    }
+    if cfg.search.all_apps || cfg.search.most_used {
         for id in &cfg.search.hidden {
             let k = id.clone();
             l.button(&st.app_name(id), tr("Hidden from Start"), tr("Show again"), Act::Set(Rc::new(move |c| c.search.hidden.retain(|x| *x != k))));
@@ -1204,6 +1247,15 @@ fn keys(l: &mut List) {
     l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del or Ctrl+W closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
     if cfg.general.alt_tab {
         l.toggle(tr("Alt and the key above Tab"), tr("Goes through the windows of the app in front"), cfg.switcher.same_app, |c| c.switcher.same_app ^= true);
+        l.toggle(
+            tr("Touchpad three-finger swipe"),
+            tr("Switch windows with a 3-finger swipe; set Windows three-finger swipe to “Nothing” so both switchers do not open"),
+            cfg.general.touchpad_switch,
+            |c| c.general.touchpad_switch ^= true,
+        );
+        if cfg.general.touchpad_switch {
+            l.button(tr("Windows touchpad settings"), tr("Set three-finger swipe to Nothing in Touchpad settings"), tr("Open settings"), Act::Url("ms-settings:devices-touchpad".into()));
+        }
     }
     l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
     l.toggle("Win+V", if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") }, cfg.general.clips_key, |c| {
@@ -1341,6 +1393,41 @@ fn ai(l: &mut List) {
     l.toggle(tr("Tell me about my limits"), tr("When one is nearly used up, and when it is back"), cfg.ai.warn, |c| c.ai.warn ^= true);
 }
 
+fn devices(l: &mut List) {
+    let st = l.ui.st;
+    let cfg = &st.cfg.status;
+    l.section(tr("On the bar"));
+    l.toggle(tr("Batteries of devices"), tr("Of wireless mice, headphones and controllers, beside the volume"), cfg.devices, |c| c.status.devices ^= true);
+    if !cfg.devices {
+        return;
+    }
+    l.section(tr("Devices"));
+    if st.devices.is_empty() {
+        l.note(tr("No wireless device with a battery is connected."));
+    }
+    for d in &st.devices {
+        if let Some(mut q) = l.row(&d.name, &device_state(d), 24.0) {
+            device_ring(l.ui, d, q.cut_right(24.0), 11.0);
+        }
+    }
+    l.section(tr("Notifications"));
+    l.toggle(tr("Say when a battery is low"), &tr("Low is {} or less").replace("{}", &percent(Status::LOW)), cfg.low_battery, |c| c.status.low_battery ^= true);
+    for (id, name) in smooth_core::devices::known(&st.met, &cfg.low_battery_off).into_iter().filter(|_| cfg.low_battery) {
+        let on = !cfg.low_battery_off.contains_key(&id);
+        let set = Act::Set(Rc::new({
+            let name = name.clone();
+            move |c| {
+                if on {
+                    c.status.low_battery_off.insert(id.clone(), name.clone());
+                } else {
+                    c.status.low_battery_off.remove(&id);
+                }
+            }
+        }));
+        l.switch(&name, "", on, set);
+    }
+}
+
 fn feeds(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
@@ -1397,6 +1484,14 @@ fn privacy(l: &mut List) {
         &tr("And up to {} pictures").replace("{}", &Stash::pictures(cfg.feeds.remember).to_string()),
         picks!(cfg.feeds.remember, feeds.remember; "50" => 50, "150" => 150, "500" => 500),
     );
+    l.section(tr("Other programs"));
+    l.toggle(tr("Let other programs in"), tr("Scripts and AI assistants on this PC may use to-dos, events, music and settings"), cfg.api.on, |c| c.api.on ^= true);
+    if cfg.api.on {
+        l.toggle(tr("Private things too"), tr("Copied things, notifications, window titles and screen time"), cfg.api.private, |c| c.api.private ^= true);
+        if let Ok(exe) = std::env::current_exe() {
+            l.button("Claude Code", tr("A command that connects it to Smooth"), tr("Copy"), Act::Copy(format!("claude mcp add smooth -- \"{}\" --mcp", exe.display())));
+        }
+    }
     l.section(tr("What goes online"));
     l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
     l.note(tr("Lyrics come from lrclib.net, also only if you switch them on. It is told the title and the artist of each song, once."));
@@ -1494,6 +1589,7 @@ mod tests {
             "bar.tray_order",
             "bar.by_tray",
             "bar.tray_hidden",
+            "status.low_battery_off",
             "pill.words",
             "pill.quiet",
             "search.own",

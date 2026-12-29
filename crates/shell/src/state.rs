@@ -79,6 +79,8 @@ pub enum Menu {
     One(String, isize),
     StartApp(String),
     StartFolder(u32),
+    /// A folder of all apps in the grid, by its name.
+    AppsFolder(String),
     /// The letters all apps begin with.
     Letters,
     /// Asks first: many uninstallers do not.
@@ -127,6 +129,8 @@ pub enum Menu {
     /// One from the list of those that take the most, and the question before it is ended. The list may look different by then.
     Program(os::stats::Process),
     End(os::stats::Process),
+    /// Warns about GPU and RAM usage before switching to Liquid Glass.
+    GlassWarning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,13 +148,30 @@ pub enum Page {
     Alerts,
     Keys,
     Ai,
+    /// Wireless ones, and what is left in them.
+    Devices,
     Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 14] =
-        [Page::General, Page::Look, Page::Bar, Page::Islands, Page::Apps, Page::Home, Page::Quick, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Islands,
+        Page::Apps,
+        Page::Home,
+        Page::Quick,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Ai,
+        Page::Devices,
+        Page::Feeds,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,12 +215,21 @@ pub enum Field {
 pub enum Slide {
     Volume,
     Brightness(isize),
+    Light,
     App(String),
     Seek,
     Tint,
     Shadows,
     Corners,
     CoverSoftness,
+    GlassRefraction,
+    GlassDepth,
+    GlassDispersion,
+    GlassFrost,
+    GlassLightAngle,
+    GlassLightIntensity,
+    GlassSplay,
+    GlassBorder,
     IconSize,
     Growth,
     Recent,
@@ -287,6 +317,10 @@ pub enum Act {
     TakePins,
     /// Open or close a folder in the list of all apps.
     AppFolder(String),
+    /// Back from a folder of all apps, in the grid.
+    AppFolderBack,
+    /// Pin a folder of all apps in Start under its name, or take it back.
+    AppsFolderPin(String, bool),
     /// Go to a letter in all apps.
     Letter(char),
     MoveOut(u32, String),
@@ -403,6 +437,10 @@ pub enum Act {
     Reveal(String),
     /// Take a file off the list of those opened last. The file itself stays.
     Unlist(String),
+    /// Confirms enabling Liquid Glass after the resource warning.
+    EnableLiquidGlass,
+    /// Expands or collapses the Liquid Glass tuning sliders in Settings.
+    ToggleGlassOptions,
     Copy(String),
     Town(Town),
     /// The weather is to be that of where the computer is.
@@ -578,6 +616,23 @@ pub struct Hint {
     pub until: Instant,
 }
 
+/// The app whose volume the pill shows, if it is not that of everything.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Louder {
+    pub app: String,
+    pub exe: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
+/// The brightness shown in the pill, which screen it belongs to (`None` = laptop panel), and until when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub level: f32,
+    pub monitor: Option<isize>,
+    pub until: Instant,
+}
+
 /// How long paused music stays in the pill, where one can go on with it.
 const SILENCE: Duration = Duration::from_secs(300);
 
@@ -688,6 +743,10 @@ pub struct State {
     pub sound: os::audio::Sound,
     pub mixer: bool,
     pub net: os::net::Net,
+    /// Wireless devices with a battery, the emptiest first, while they are wanted.
+    pub devices: Vec<smooth_core::devices::Device>,
+    /// All that were met since the start, even asleep: id and name.
+    pub met: BTreeMap<String, String>,
     pub battery: Option<os::power::Battery>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
     pub saver: u8,
@@ -726,8 +785,8 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
-    /// The app whose volume the pill shows, and how loud it is, if it is not that of everything.
-    pub louder: Option<(String, f32)>,
+    /// The app whose volume the pill shows, if it is not that of everything.
+    pub louder: Option<Louder>,
     /// A new song, or one that was stopped or went on, is shown until then.
     pub song_until: Option<Instant>,
     /// Until then the pill of an upright bar lies down for what has begun, see `pill_news`.
@@ -736,8 +795,8 @@ pub struct State {
     pub no_place: Cell<Option<isize>>,
     /// The words of the song that plays. None of them can be known, too; `None` means nobody has said yet.
     pub lyrics: Option<Arc<[Line]>>,
-    /// The brightness, 0–1, after its keys were pressed, and until when the pill shows it.
-    pub light: Option<(f32, Instant)>,
+    /// The brightness shown in the pill, and until when.
+    pub light: Option<Light>,
     pub hint: Option<Hint>,
     pub keys: Option<Keys>,
     /// How bright the panel is in percent, if Windows tells.
@@ -784,6 +843,8 @@ pub struct State {
     pub start_folder: Option<u32>,
     /// The folders that are open in the list of all apps.
     pub open_folders: std::collections::BTreeSet<String>,
+    /// The folder of all apps that the grid is inside, by its name.
+    pub apps_folder: Option<String>,
     pub pin_drag: Option<smooth_core::start::Drag>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -825,10 +886,77 @@ pub struct State {
     pub between: bool,
     /// This is the copy that `--install` made.
     pub installed: bool,
+    /// Whether the Liquid Glass tuning sliders are expanded in Settings.
+    pub glass_options: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
     /// The settings page shown last, so reopening returns to it.
     pub settings_page: Page,
+    last_id: std::cell::Cell<u64>,
+    pub phone: PhoneState,
+}
+
+/// One recent call, message or photo from the linked phone.
+#[derive(Clone)]
+pub struct PhoneRecent {
+    pub kind: smooth_core::phone::RecentKind,
+    pub title: String,
+    pub sub: String,
+    pub tip: String,
+    pub url: String,
+    pub round: bool,
+    pub thumb: Option<Rc<Bitmap>>,
+}
+
+/// The Phone Link companion beside Start, as last read when Start opened.
+#[derive(Clone)]
+pub struct PhoneState {
+    pub device_name: String,
+    pub connected: bool,
+    pub battery: Option<u8>,
+    pub bluetooth: bool,
+    pub screen_url: Option<String>,
+    pub screen_thumb: Option<Rc<Bitmap>>,
+    pub calls_url: String,
+    pub messages_url: String,
+    pub photos_url: String,
+    pub files_url: String,
+    pub open_url: String,
+    pub settings_url: String,
+    pub recent: Vec<PhoneRecent>,
+}
+
+impl Default for PhoneState {
+    fn default() -> Self {
+        Self::from_phone(os::phone::Phone::default())
+    }
+}
+
+impl PhoneState {
+    pub fn from_phone(phone: os::phone::Phone) -> Self {
+        let bitmap = |pixels: Option<Pixels>| pixels.map(|p| Bitmap::new(p.w, p.h, p.bgra));
+        let mut thumbs = phone.recent_thumbs.into_iter();
+        Self {
+            device_name: phone.link.device_name,
+            connected: phone.link.connected,
+            battery: phone.link.battery,
+            bluetooth: phone.link.bluetooth,
+            screen_url: phone.link.screen_url,
+            screen_thumb: bitmap(phone.screen_thumb),
+            calls_url: phone.link.calls_url,
+            messages_url: phone.link.messages_url,
+            photos_url: phone.link.photos_url,
+            files_url: phone.link.files_url,
+            open_url: phone.link.open_url,
+            settings_url: phone.link.settings_url,
+            recent: phone
+                .link
+                .recent
+                .into_iter()
+                .map(|item| PhoneRecent { kind: item.kind, title: item.title, sub: item.sub, tip: item.tip, url: item.url, round: item.round, thumb: bitmap(thumbs.next().flatten()) })
+                .collect(),
+        }
+    }
 }
 
 /// A screen, as the settings list it.
@@ -922,6 +1050,8 @@ impl State {
             sound: Default::default(),
             mixer: false,
             net: Default::default(),
+            devices: vec![],
+            met: Default::default(),
             battery: None,
             saver: 0,
             can_hibernate: false,
@@ -992,6 +1122,7 @@ impl State {
             results: vec![],
             start_folder: None,
             open_folders: Default::default(),
+            apps_folder: None,
             pin_drag: None,
             clips: vec![],
             sort: Sort::All,
@@ -1016,8 +1147,11 @@ impl State {
             autostart: false,
             between: false,
             installed: false,
+            glass_options: true,
             settings_at: (0.0, 0.0),
             settings_page: Page::General,
+            last_id: Default::default(),
+            phone: PhoneState::default(),
         }
     }
     /// Whether things move, or are where they belong at once.
@@ -1051,6 +1185,13 @@ impl State {
             Border::Off => Color::WHITE.alpha(0.0),
         };
         self.pal.rim = (line, line.alpha(line.a * 0.6));
+    }
+    /// For a new to-do or event.
+    pub fn fresh_id(&self) -> u64 {
+        let taken = self.todos.iter().map(|t| t.id).chain(self.own.iter().map(|e| e.id)).chain([self.last_id.get()]);
+        let id = smooth_core::store::fresh_id(os::util::now_ms(), taken);
+        self.last_id.set(id);
+        id
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -1412,7 +1553,7 @@ impl State {
         let now = Instant::now();
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
-        } else if self.light.is_some_and(|l| l.1 > now) {
+        } else if self.light.is_some_and(|l| l.until > now) {
             Pill::Light
         } else if self.keyboard_until.is_some_and(|t| t > now) && self.keyboard.layout().is_some() {
             Pill::Keyboard
@@ -1844,7 +1985,7 @@ pub mod tests {
         assert!(st.between_songs(None, false) && !st.between_songs(Some(&track("a", true)), false));
         assert!(!st.between_songs(Some(&paused), false), "the song stays in the pill anyway");
         st.now = Date::new(2026, 12, 24).at(14 * 60 + 30);
-        st.own = vec![OwnEvent { title: "Dentist".into(), start: st.now + 600 }];
+        st.own = vec![OwnEvent { id: 0, title: "Dentist".into(), start: st.now + 600 }];
         assert!(st.between_songs(Some(&paused), false));
         assert!(!st.between_songs(Some(&paused), true) && !st.between_songs(Some(&other), false));
     }
@@ -1969,14 +2110,14 @@ pub mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
-        st.own = (0..5).map(|h| OwnEvent { title: "x".into(), start: d.at(h * 60) }).collect();
+        st.own = (0..5).map(|h| OwnEvent { id: 0, title: "x".into(), start: d.at(h * 60) }).collect();
         assert_eq!([st.count(d, 3), st.count(d, 9), st.count(d.add(1), 3), st.count(d.add(2), 3)], [3, 6, 1, 0]);
     }
     #[test]
     fn the_pill_shows_events_of_your_own() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let d = Date::new(2026, 12, 24);
-        let own = |title: &str, start| OwnEvent { title: title.into(), start };
+        let own = |title: &str, start| OwnEvent { id: 0, title: title.into(), start };
         st.now = d.at(14 * 60 + 30);
         st.own = vec![own("Later", d.at(16 * 60)), own("Dentist", d.at(15 * 60))];
         assert_eq!(st.pill(0), Pill::Next(d.at(15 * 60), "Dentist".into()));

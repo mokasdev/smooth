@@ -79,8 +79,11 @@ hotspot, VPN, battery saver, muting the microphones, and what a second screen sh
 While a USB stick, a card or an external disk is plugged in, it has a line there to open or eject it.
 
 **The language of the keyboard** stands next to them as soon as you have more than one: a click opens the list, the wheel
-goes to the next. The clock can have seconds and other dates, the batteries of your Bluetooth devices can be small rings, and what
-you do not need can be hidden, all under *Settings → Islands*.
+goes to the next. The clock can have seconds and other dates, and what you do not need can be hidden, all under *Settings → Islands*.
+
+**The batteries of wireless devices** can be small rings next to the clock, and the pill says when one is low. That works with Bluetooth devices
+that tell Windows their level, and with the receivers of the VXE Dragonfly R1 and the 8BitDo Ultimate 2. Switch it on under
+*Settings → Devices*, where you also choose which devices may say that they are low.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
@@ -260,6 +263,12 @@ A program in the place of the taskbar sees more than most. None of this leaves y
 If you keep them apart with `CLAUDE_CONFIG_DIR`, each account shows up on its own, named after its folder: `.claude-work` is *Claude work*.
 Smooth connects one folder by itself. For the others, copy the `statusLine` part of that `settings.json` into theirs. Claude Code inside
 WSL can use the same command, with the path of Linux and `WSLENV=CLAUDE_CONFIG_DIR` in front of it.
+
+## For scripts and AI assistants
+
+Switched on under *Settings → Privacy*, Smooth lets other programs on your computer read and change to-dos, events, the timer, music, sound and settings:
+`smooth --api todos_add text=Milk` from a script, `smooth --mcp` for Claude Code and others that speak the Model Context Protocol. What is private, such as
+the clipboard and notifications, has a switch of its own. [docs/API.md](docs/API.md) lists everything.
 
 ## Limits from anywhere
 

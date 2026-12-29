@@ -292,21 +292,24 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Sessio
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
-    Ok((Track {
-        app: name(s),
-        title: song.0.clone(),
-        artist: song.1.clone(),
-        cover: song.2.clone(),
-        playing,
-        position: (t.Position()?.Duration as f64 / TICKS - start + age).max(0.0),
-        duration: end.max(0.0),
-        at: Instant::now(),
-        can_next: c.IsNextEnabled()?,
-        can_prev: c.IsPreviousEnabled()?,
-        can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
-        source: place(all, s, &name(s), name),
-        sources: all.len(),
-    }, start))
+    Ok((
+        Track {
+            app: name(s),
+            title: song.0.clone(),
+            artist: song.1.clone(),
+            cover: song.2.clone(),
+            playing,
+            position: (t.Position()?.Duration as f64 / TICKS - start + age).max(0.0),
+            duration: end.max(0.0),
+            at: Instant::now(),
+            can_next: c.IsNextEnabled()?,
+            can_prev: c.IsPreviousEnabled()?,
+            can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
+            source: place(all, s, &name(s), name),
+            sources: all.len(),
+        },
+        start,
+    ))
 }
 
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {

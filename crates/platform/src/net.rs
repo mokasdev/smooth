@@ -618,7 +618,8 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                     devices = true;
                 }
                 Cmd::Hotspot(on) => {
-                    if !hotspot::switch(on) {
+                    let done = hotspot::switch(on);
+                    if !done {
                         // There it says what is missing.
                         crate::util::open(hotspot::PAGE);
                     }

@@ -30,7 +30,7 @@ use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, stats, taskbar, tray, util, vault, wins};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -118,6 +118,8 @@ pub enum Tick {
     Night,
     /// Read the batteries of the devices with a ring.
     Devices,
+    /// The same for those with a receiver of their own.
+    Receivers,
     Weather,
     Calendars,
     Github,
@@ -214,7 +216,7 @@ fn replace_pictures(have: &mut HashMap<isize, Rc<Bitmap>>, new: Vec<(isize, os::
     !same
 }
 
-/// About the batteries of Bluetooth devices.
+/// About the batteries of wireless devices.
 struct Devices {
     /// Whether Windows tells about those that come and go.
     watched: bool,
@@ -222,6 +224,12 @@ struct Devices {
     fresh: bool,
     /// When to read them again.
     next: Instant,
+    /// When to ask the receivers again, and what they said last.
+    ask: Instant,
+    receivers: Vec<smooth_core::devices::Reading>,
+    /// The last level of each device, and which ones were said to be low.
+    levels: smooth_core::devices::Memory,
+    low: HashSet<String>,
 }
 
 pub struct Services {
@@ -284,6 +292,9 @@ pub struct App {
     writer: store::Writer,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    raw_walls: HashMap<isize, Rc<Bitmap>>,
+    /// While Wallpaper Engine is followed.
+    engine: Option<os::files::Watch>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// The files with limits of one's own.
@@ -382,6 +393,9 @@ pub struct App {
     pub recent: Vec<isize>,
     /// The windows "Show desktop" put away itself, front to back.
     pub away: Vec<isize>,
+    pub touchpad: smooth_core::touchpad::Detector,
+    pub touchpad_on: bool,
+    pub touchpad_switching: bool,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -412,6 +426,8 @@ pub struct App {
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
+    /// Where other programs come in.
+    pub door: Option<os::pipe::Server>,
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -499,6 +515,8 @@ impl App {
             writer,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            raw_walls: HashMap::new(),
+            engine: None,
             used_up: HashMap::new(),
             sources: vec![],
             agents: Default::default(),
@@ -555,6 +573,9 @@ impl App {
             switch_all: vec![],
             recent: vec![],
             away: vec![],
+            touchpad: smooth_core::touchpad::Detector::default(),
+            touchpad_on: false,
+            touchpad_switching: false,
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -569,11 +590,17 @@ impl App {
             apps_at: None,
             apps_again: vec![],
             config_at,
-            devices: Devices { watched: false, fresh: false, next: Instant::now() },
+            devices: Devices { watched: false, fresh: false, next: Instant::now(), ask: Instant::now(), receivers: vec![], levels: Default::default(), low: Default::default() },
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
+            door: None,
         };
+        let ids = a.st.todos.iter_mut().map(|t| &mut t.id).chain(a.st.own.iter_mut().map(|e| &mut e.id));
+        if store::give_ids(util::now_ms(), ids) {
+            (a.unsaved.todos, a.unsaved.own) = (true, true);
+            a.after(Tick::Save, 500);
+        }
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -604,7 +631,7 @@ impl App {
         a.watch_sources();
         a.refresh_apps();
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
-        os::wallpaper_engine::watch(a.link.post(|()| Msg::DesktopChanged));
+        a.watch_engine();
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -614,6 +641,7 @@ impl App {
         a.look_at_keyboard();
         a.look_for_drives();
         a.arrived();
+        a.open_door();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -735,6 +763,10 @@ impl App {
         let mut whole = dirty == topic::ALL;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
+        }
+        if self.liquid_glass() && !self.wallpaper_glass() {
+            let areas = self.screens.iter().map(|s| (s.m.id, s.live_glass_areas())).collect();
+            jobs::set_glass_areas(areas);
         }
         // The graphics device can be taken away at any time: a driver update, a crash, sleep.
         if failed && self.gfx.recover() {
@@ -877,7 +909,7 @@ impl App {
             st.keyboard_until,
             st.song_until,
             st.told_until,
-            st.light.map(|l| l.1),
+            st.light.map(|l| l.until),
             st.hint.as_ref().map(|h| h.until),
             st.toast.as_ref().map(|t| t.until),
             st.code.as_ref().map(|c| c.until),
@@ -989,6 +1021,23 @@ impl App {
                     self.st.code = None;
                     if self.soft && self.panel() == Some(&What::Code) {
                         self.close(false);
+                    }
+                }
+                let pill_held = matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) || matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::Light | Slide::App(_), ..));
+                if pill_held {
+                    if let Some(t) = &mut self.st.volume_until {
+                        *t = (*t).max(now + crate::input::LEVEL);
+                    }
+                    if let Some(l) = &mut self.st.light {
+                        l.until = l.until.max(now + crate::input::LEVEL);
+                    }
+                } else {
+                    if self.st.volume_until.is_some_and(|t| t <= now) {
+                        self.st.volume_until = None;
+                        self.st.louder = None;
+                    }
+                    if self.st.light.is_some_and(|l| l.until <= now) {
+                        self.st.light = None;
                     }
                 }
                 self.shot_expires();
@@ -1104,6 +1153,11 @@ impl App {
                 // A headset only tells its battery some time after it has connected.
                 let secs = if std::mem::take(&mut self.devices.fresh) { 15 } else { 600 };
                 self.devices.next = Instant::now() + Duration::from_secs(secs);
+                self.look_at_devices();
+            }
+            Tick::Receivers => {
+                jobs::receivers(&self.link);
+                self.devices.ask = Instant::now() + Duration::from_secs(60);
                 self.look_at_devices();
             }
             Tick::Weather => {
@@ -1310,7 +1364,7 @@ impl App {
                 let was = self.st.bright.replace(v);
                 smooth_platform::indicator::told(v, was.is_some_and(|b| b != v));
                 // The slider in the panel follows.
-                if matches!(self.panel(), Some(What::Quick(_))) && !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
+                if matches!(self.panel(), Some(What::Quick(_))) && !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_) | Slide::Light, ..)) {
                     let _ = self.to.light.send(power::Cmd::Refresh);
                 }
                 if was.is_none() {
@@ -1380,7 +1434,7 @@ impl App {
             let full = wins::fullscreen(wins::foreground());
             for s in self.screens.iter().filter(|s| full != Some(s.m.id)) {
                 // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                if self.tray_menu.as_ref().is_none_or(|menu| menu.input != s.input) {
                     s.raise();
                 }
             }
@@ -1409,13 +1463,47 @@ impl App {
     fn look_at_devices(&mut self) {
         let on = self.st.cfg.status.devices && self.visible;
         if on != self.devices.watched {
-            (self.devices.watched, self.devices.next) = (on, Instant::now());
+            (self.devices.watched, self.devices.next, self.devices.ask) = (on, Instant::now(), Instant::now());
             let _ = self.to.net.send(net::Cmd::WatchDevices(on));
         }
-        if on && self.shows(|i| i == Island::Status) && !self.game {
+        // A battery that runs out is told about even where no ring shows it.
+        if on && (self.shows(|i| i == Island::Status) || self.st.cfg.status.low_battery) && !self.game {
             self.at(Tick::Devices, self.devices.next);
+            self.at(Tick::Receivers, self.devices.ask);
         } else {
             self.cancel(Tick::Devices);
+            self.cancel(Tick::Receivers);
+        }
+        if !self.st.cfg.status.devices {
+            (self.devices.receivers, self.devices.levels, self.devices.low) = Default::default();
+            if !self.st.devices.is_empty() {
+                self.st.devices.clear();
+                self.dirty |= topic::NET | topic::VIEW;
+            }
+        }
+    }
+    /// Put together what is known about the batteries, and say when one is low.
+    fn levels(&mut self) {
+        let st = &mut self.st;
+        // It may have been switched off while they were asked.
+        if !st.cfg.status.devices {
+            return;
+        }
+        let readings: Vec<_> = smooth_core::devices::of_bluetooth(&st.net.devices).chain(self.devices.receivers.iter().cloned()).collect();
+        st.met.extend(readings.iter().map(|r| (r.id.clone(), r.name.clone())));
+        let now = self.devices.levels.update(readings, util::now());
+        if st.devices != now {
+            st.devices = now;
+            // The settings list them too.
+            self.dirty |= topic::NET | topic::VIEW;
+        }
+        // What is not said now is said later, if it is still low.
+        if self.st.cfg.status.low_battery && !self.game && !self.quiet() {
+            let low = smooth_core::devices::running_low(&mut self.devices.low, &self.st.devices, &self.st.cfg.status.low_battery_off);
+            let all: Vec<_> = low.iter().filter_map(|d| Some(smooth_core::i18n::pair(&d.name, smooth_core::i18n::percent(d.percent?)))).collect();
+            if !all.is_empty() {
+                self.say(tr("Battery low"), &all.join(comma()));
+            }
         }
     }
     /// See what is plugged in, if anybody wants to know.
@@ -1632,7 +1720,10 @@ impl App {
                 }
             }
             Msg::Sound(mut s) => {
-                let louder = s.stepped.take().and_then(|(exe, v)| Some((st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone(), v)));
+                let louder = s.stepped.take().and_then(|(exe, volume)| {
+                    let app = st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone();
+                    Some(Louder { app, exe, volume, muted: volume <= 0.001 })
+                });
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
@@ -1667,12 +1758,20 @@ impl App {
                     n.keep_switches(&st.net);
                 }
                 if st.net != n {
+                    let news = st.net.devices != n.devices;
                     st.net = n;
                     self.dirty |= topic::NET;
+                    if news {
+                        self.levels();
+                    }
                 }
             }
+            Msg::Receivers(readings) => {
+                self.devices.receivers = readings;
+                self.levels();
+            }
             Msg::Screens(v) => {
-                if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
+                if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_) | Slide::Light, ..)) {
                     st.screens = v;
                     self.dirty |= topic::SOUND;
                 }
@@ -1867,6 +1966,10 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
+            Msg::Phone(phone) => {
+                st.phone = PhoneState::from_phone(phone);
+                self.dirty |= topic::VIEW;
+            }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
                     st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
@@ -1949,11 +2052,15 @@ impl App {
                     self.agents(by, now);
                 }
             }
-            Msg::Wallpaper(small, accent, blurred) => {
+            Msg::Wallpaper(small, accent, blurred, raw) => {
                 let other = replace_pictures(&mut st.desktops, small);
                 let glass = replace_pictures(&mut self.walls, blurred);
+                let raw_changed = replace_pictures(&mut self.raw_walls, raw);
+                if raw_changed {
+                    jobs::glass_from_scratch();
+                }
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));
-                if accent != st.accent || glass {
+                if accent != st.accent || glass || raw_changed {
                     st.accent = accent;
                     self.look();
                     self.restyle();
@@ -1961,6 +2068,26 @@ impl App {
                 if other {
                     self.dirty |= topic::WALL;
                 }
+            }
+            Msg::GlassFrame(pieces) => {
+                for piece in pieces {
+                    let Some(at) = piece.at else {
+                        let bmp = Bitmap::new(piece.p.w, piece.p.h, piece.p.bgra);
+                        self.raw_walls.insert(piece.screen, bmp.clone());
+                        if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == piece.screen) {
+                            s.refresh_raw_wall(&bmp);
+                        }
+                        continue;
+                    };
+                    if let Some(bmp) = self.raw_walls.get(&piece.screen) {
+                        if smooth_compose::LiquidGpu::patch(bmp, at, &piece.p.bgra) {
+                            if let Some(s) = self.screens.iter_mut().find(|s| s.m.id == piece.screen) {
+                                s.refresh_raw_wall(bmp);
+                            }
+                        }
+                    }
+                }
+                jobs::glass_frame_done();
             }
             Msg::DesktopChanged => self.wallpaper(),
             Msg::Wallpapers(v, installed, running, active, recent) => {
@@ -1985,10 +2112,10 @@ impl App {
             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),
             Msg::Loaded(None) => self.say(tr("That did not work"), tr("This file does not hold settings of Smooth")),
             Msg::Loaded(Some(new)) => {
-                // Which programs start is not for a file to say that may come from somebody else.
+                // Which programs start and what others may do is not for a file to say that may come from somebody else.
                 self.set(|c| {
                     let general = smooth_core::config::General { welcomed: c.general.welcomed, ..new.general.clone() };
-                    *c = Config { general, tools: std::mem::take(&mut c.tools), ..*new };
+                    *c = Config { general, tools: std::mem::take(&mut c.tools), api: c.api.clone(), ..*new };
                 });
                 self.say(tr("The settings are loaded"), "");
             }
@@ -2011,6 +2138,7 @@ impl App {
                 self.after(Tick::Drives, 500);
             }
             Msg::Recycled(what) => self.say(tr("Moved to the Recycle Bin"), &what),
+            Msg::Api(a) => self.requested(a),
         }
     }
 
@@ -2029,6 +2157,9 @@ impl App {
         let zero = util::zero_digit(smooth_core::i18n::language_code()).unwrap_or(smooth_core::i18n::zero());
         let week = std::mem::replace(&mut self.st.week, util::first_day());
         if self.gfx.shared.set_locale(smooth_core::i18n::tag(), zero) || week != self.st.week {
+            if let Some(to) = &self.to.keyboard {
+                let _ = to.send(keyboard::Ask::Look(wins::foreground()));
+            }
             self.dirty |= topic::ALL;
         }
     }
@@ -2075,21 +2206,59 @@ impl App {
     fn wallpaper_glass(&self) -> bool {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
     }
+    fn liquid_glass(&self) -> bool {
+        self.st.cfg.look.material == smooth_core::config::Material::Glass && !self.solid()
+    }
     pub fn restyle(&mut self) {
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
+        let liquid = self.liquid_glass();
+        if !liquid {
+            smooth_compose::LiquidGpu::trim_shared();
+            jobs::set_glass_target(&self.link, false, false, vec![], vec![]);
+        } else {
+            let live_apps = !use_wall;
+            let screens = self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
+            let exclude = self.screens.iter().flat_map(|s| [s.show, s.input]).collect();
+            jobs::set_glass_target(&self.link, live_apps, live_apps, screens, exclude);
+            let areas = self.screens.iter().map(|s| (s.m.id, s.live_glass_areas())).collect();
+            jobs::set_glass_areas(areas);
+        }
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let raw = self.raw_walls.get(&s.m.id).filter(|_| liquid);
+            let _ = s.restyle(&self.st, self.motion, solid, wall, raw);
         }
         self.dirty = topic::ALL;
     }
+    pub fn slide_liquid(&mut self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.st.cfg);
+        self.st.cfg.repair();
+        self.unsaved.config = true;
+        self.after(Tick::Save, 400);
+        let l = &self.st.cfg.look;
+        let liq = smooth_compose::Liquid {
+            refraction: l.glass_refraction,
+            depth: l.glass_depth,
+            dispersion: l.glass_dispersion,
+            frost: l.glass_frost,
+            light_angle: l.glass_light_angle,
+            light_intensity: l.glass_light_intensity,
+            splay: l.glass_splay,
+            border: l.glass_border,
+        };
+        for s in &mut self.screens {
+            s.update_liquid(liq);
+        }
+        self.dirty |= topic::VIEW;
+    }
     pub fn wallpaper(&self) {
         let glass = self.wallpaper_glass();
+        let raw = self.liquid_glass() && glass;
         // The accent colour needs the main screen only.
-        let n = if glass || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
+        let n = if glass || raw || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
         let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-        jobs::wallpaper(&self.link, v, glass);
+        jobs::wallpaper(&self.link, v, glass, raw, self.st.cfg.bar.wallpaper_engine);
     }
 
     /// The screens that get a bar. Notes on the way which ones there are to choose from.
@@ -2183,6 +2352,7 @@ impl App {
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;
         self.st.start_folder = None;
+        self.st.apps_folder = None;
         self.cancel(Tick::StartGroup);
         self.st.tray_drag = None;
         self.gfx.recover();
@@ -2307,7 +2477,22 @@ impl App {
             self.volume_shown();
         }
     }
-    fn take_keys(&self) {
+    fn sync_touchpad(&mut self, want: bool) {
+        if self.touchpad_on == want {
+            return;
+        }
+        if want {
+            self.touchpad_on = smooth_platform::touchpad::register(self.host, true);
+        } else {
+            let _ = smooth_platform::touchpad::register(self.host, false);
+            self.touchpad_on = false;
+            if self.touchpad_switching {
+                self.end_switch(true);
+            }
+        }
+        self.touchpad.reset();
+    }
+    fn take_keys(&mut self) {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
@@ -2330,6 +2515,8 @@ impl App {
         } else {
             keys::stop();
         }
+        // Keep touchpad registered across fullscreen games; `touchpad_frame` guards `self.game`.
+        self.sync_touchpad(!self.run.trial && self.st.cfg.general.alt_tab && self.st.cfg.general.touchpad_switch);
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
@@ -2369,7 +2556,9 @@ impl App {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
             let search = &self.st.cfg.search;
-            jobs::apps(&self.link, search.folders && search.apps_as == AppsAs::List);
+            // A pinned folder is opened with the apps it has now, whether the list shows folders or not.
+            let pinned = self.st.start_pins().folders().any(|f| f.windows);
+            jobs::apps(&self.link, search.folders || pinned);
         }
     }
     /// Look at the apps again in `ms`, and twice more: Windows takes some seconds to put a new shortcut into its own
@@ -2692,7 +2881,7 @@ impl App {
         let shot = st.shot.is_some_and(|s| s.until > now) || st.hint.as_ref().is_some_and(|h| h.until > now);
         let song = st.music().is_some() && st.song_until.is_some_and(|t| t > now);
         let typing = st.keyboard_until.is_some_and(|t| t > now);
-        let level = [st.volume_until, st.light.map(|l| l.1)].into_iter().flatten().any(|t| t > now);
+        let level = [st.volume_until, st.light.map(|l| l.until)].into_iter().flatten().any(|t| t > now);
         let toast = st.cfg.alerts.card == Corner::Off && st.toast.as_ref().is_some_and(|t| t.until > now);
         let told = st.tells(monitor) && (code || toast);
         level || (!full || st.cfg.alerts.over_full) && told || !full && (shot || song || typing)
@@ -2743,7 +2932,7 @@ impl App {
         let _ = self.to.light.send(power::Cmd::Refresh);
     }
     /// Give the time since the last look to the app that was in front, unless nobody was there.
-    fn screen_time(&mut self) {
+    pub fn screen_time(&mut self) {
         let now = util::now();
         let secs = now - self.used.1;
         self.used.1 = now;
@@ -2786,6 +2975,7 @@ impl App {
         }
         if what != What::Start {
             self.st.start_folder = None;
+            self.st.apps_folder = None;
         }
         self.clear_tray_menu();
         self.close_menu();
@@ -2897,6 +3087,7 @@ impl App {
         match w {
             What::Start => {
                 self.st.start_folder = None;
+                self.st.apps_folder = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.st.can_hibernate = util::session::can_hibernate();
@@ -2906,6 +3097,9 @@ impl App {
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
+                }
+                if self.st.cfg.search.phone_link {
+                    jobs::phone(&self.link);
                 }
             }
             What::Clips => self.open_clips(),
@@ -2988,6 +3182,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.st.start_folder = None;
+        self.st.apps_folder = None;
         self.forget_password();
         self.st.only = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
@@ -3638,7 +3833,7 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if (was.look.glass, was.look.saving) != (now.look.glass, now.look.saving) {
+            if (was.look.glass, was.look.material, was.look.saving) != (now.look.glass, now.look.material, now.look.saving) {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
@@ -3654,7 +3849,7 @@ impl App {
         let g = |c: &Config| {
             let g = &c.general;
             let hides: Vec<Hide> = self.st.displays.iter().map(|d| c.bar.hide_on(&d.key)).collect();
-            let keys = (g.win_key, c.search.windows_start, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.search_key);
+            let keys = (g.win_key, c.search.windows_start, g.alt_tab, g.touchpad_switch, g.media_keys, g.clips_key && c.feeds.clipboard, g.search_key);
             (hides, g.replace_taskbar, keys, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.bar.backing)
         };
         if g(&was) != g(&now) {
@@ -3716,6 +3911,9 @@ impl App {
         if (was.search.folders, was.search.apps_as) != (now.search.folders, now.search.apps_as) {
             self.apps_at = None;
             self.refresh_apps();
+            if !now.search.folders || now.search.apps_as != AppsAs::Grid {
+                self.st.apps_folder = None;
+            }
         }
         if Maker::ALL.iter().any(|m| was.alerts.of(*m) != now.alerts.of(*m)) {
             self.after(Tick::Agents, 0);
@@ -3723,6 +3921,9 @@ impl App {
         if was.ai != now.ai {
             self.watch_sources();
             self.after(Tick::Limits, 0);
+        }
+        if was.api != now.api {
+            self.open_door();
         }
         if now.general.updates && !was.general.updates {
             self.look_for_update();
@@ -3754,12 +3955,17 @@ impl App {
             self.wallpaper();
         }
         if was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+            self.watch_engine();
             self.wallpaper();
             jobs::wallpapers(&self.link, now.bar.wallpaper_engine);
         }
         self.dirty = topic::ALL;
     }
 
+    /// Wallpaper Engine is only followed while that is wanted.
+    fn watch_engine(&mut self) {
+        self.engine = if self.st.cfg.bar.wallpaper_engine { os::wallpaper_engine::watch(self.link.post(|()| Msg::DesktopChanged)) } else { None };
+    }
     fn watch_sources(&mut self) {
         let files: Vec<&String> = self.st.cfg.ai.sources.iter().filter(|s| !s.starts_with("https://")).collect();
         self.sources.retain(|w| files.contains(&&w.0));
@@ -3850,10 +4056,13 @@ impl App {
         self.save_now();
         audio::stop_listening();
         keys::stop();
+        self.sync_touchpad(false);
         tray::stop();
+        jobs::stop_glass();
         smooth_platform::indicator::stop();
         self.tray_hover.end();
         self.screens.clear();
+        smooth_compose::LiquidGpu::close();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
             self.rooms.clone().follow_soon();

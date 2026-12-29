@@ -103,6 +103,9 @@ pub mod g {
     pub const QR: char = '\u{ED14}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const CALL: char = '\u{E717}';
+    pub const MESSAGE: char = '\u{E8BD}';
+    pub const SHARE: char = '\u{E72D}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const SAVER: [char; 11] = ['\u{E863}', '\u{E864}', '\u{E865}', '\u{E866}', '\u{E867}', '\u{E868}', '\u{E869}', '\u{E86A}', '\u{E86B}', '\u{EA94}', '\u{EA95}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
@@ -229,6 +232,33 @@ impl PartialEq for Drawn {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lyric {
+    pub r: Rect,
+    pub text: String,
+    pub style: TextStyle,
+    /// The pieces of it, as `Painter::text_rows` has them.
+    pub rows: Vec<(Rect, bool)>,
+    pub start: f64,
+    pub end: f64,
+}
+impl Lyric {
+    /// Sweep through the pieces in order, spending time in proportion to their widths.
+    pub fn timed_rows(&self) -> impl Iterator<Item = ((Rect, bool), f64, f64)> + '_ {
+        let width = self.rows.iter().map(|(r, _)| f64::from(r.w)).sum::<f64>();
+        let seconds_per_unit = (self.end - self.start) / width.max(1.0);
+        self.rows.iter().scan(self.start, move |start, &r| {
+            let end = *start + f64::from(r.0.w) * seconds_per_unit;
+            let row = (r, *start, end);
+            *start = end;
+            Some(row)
+        })
+    }
+    pub fn fraction(now: f64, start: f64, end: f64) -> f32 {
+        ((now - start) / (end - start)).clamp(0.0, 1.0) as f32
+    }
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
@@ -255,6 +285,8 @@ pub struct Out {
     pub verse: Option<(Rect, String, TextStyle)>,
     /// What belongs in the middle of the scrolled part.
     pub centre: Option<Rect>,
+    /// The timed highlight over the current lyric in the scrolled part.
+    pub lyric: Option<Lyric>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
 }
@@ -270,6 +302,10 @@ impl Out {
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
+        if let Some(l) = &mut self.lyric {
+            flip(&mut l.r);
+            l.rows.iter_mut().for_each(|r| flip(&mut r.0));
+        }
     }
 }
 

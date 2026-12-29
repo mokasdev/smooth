@@ -123,7 +123,7 @@ const TAKE_DRAG: f32 = 6.0;
 /// A click on a preview may be a hurried one.
 const WINDOW_DRAG: f32 = 14.0;
 /// How long the pill shows the volume or the brightness.
-const LEVEL: Duration = Duration::from_millis(1500);
+pub(crate) const LEVEL: Duration = Duration::from_millis(1500);
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
@@ -138,12 +138,10 @@ impl App {
                 self.touched = None;
                 self.moved(h, x, y)
             }
-            Ev::Leave(h) => {
-                // Automatic checks only pretend to have a pointer, so Windows says it is not here.
-                if matches!(self.grab, Grab::None) && !self.run.hands_off && !self.dropping {
-                    if let Some(n) = self.index(h) {
-                        self.point(n, None);
-                    }
+            // Automatic checks only pretend to have a pointer, so Windows says it is not here.
+            Ev::Leave(h) if matches!(self.grab, Grab::None) && !self.run.hands_off && !self.dropping => {
+                if let Some(n) = self.index(h) {
+                    self.point(n, None);
                 }
             }
             Ev::Press(h, b, x, y) => self.press(h, b, x, y),
@@ -157,6 +155,7 @@ impl App {
             Ev::Key(k, repeat) => self.key_down(k, repeat),
             Ev::Char(c) => self.typed(c),
             Ev::Ime(ime) => self.ime(ime),
+            Ev::Touchpad(frame) => self.touchpad_frame(frame),
             _ => {}
         }
     }
@@ -586,18 +585,14 @@ impl App {
             match reach(&self.st, mon, slot, &s.act) {
                 Some(Reach::Panel(w)) => self.open_soft(w, mon, r),
                 // The same button brings the windows back, so not a second time.
-                Some(Reach::Desktop) => {
-                    if !self.run.hands_off && self.st.wins.iter().any(|w| !w.minimized) && wins::behind_desktop().is_empty() {
-                        self.show_desktop();
-                    }
-                }
+                Some(Reach::Desktop) if !self.run.hands_off && self.st.wins.iter().any(|w| !w.minimized) && wins::behind_desktop().is_empty() => self.show_desktop(),
                 Some(Reach::Window(w)) => {
                     self.close(false);
                     if !self.run.hands_off {
                         wins::activate(w);
                     }
                 }
-                None => {}
+                Some(Reach::Desktop) | None => {}
             }
             return;
         }
@@ -926,11 +921,24 @@ impl App {
                 }
                 (self.st.sound.volume, self.st.sound.muted) = (v, false);
                 let _ = self.to.audio.send(audio::Cmd::Volume(v));
+                if self.st.volume_until.is_some() {
+                    self.st.volume_until = Some(Instant::now() + LEVEL);
+                    self.dirty |= topic::PILL;
+                }
                 self.dirty |= topic::SOUND;
             }
             Slide::App(exe) => {
                 for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe.eq_ignore_ascii_case(exe)) {
                     (x.volume, x.muted) = (v, false);
+                }
+                if let Some(l) = &mut self.st.louder {
+                    if l.exe.eq_ignore_ascii_case(exe) {
+                        (l.volume, l.muted) = (v, false);
+                    }
+                }
+                if self.st.volume_until.is_some() {
+                    self.st.volume_until = Some(Instant::now() + LEVEL);
+                    self.dirty |= topic::PILL;
                 }
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.dirty |= topic::SOUND;
@@ -942,6 +950,42 @@ impl App {
                     let _ = self.to.light.send(smooth_platform::power::Cmd::Set(x.monitor, v));
                 }
                 self.dirty |= topic::SOUND;
+            }
+            Slide::Light => {
+                let monitor = self.st.light.and_then(|l| l.monitor);
+                if let Some(l) = &mut self.st.light {
+                    l.level = v;
+                    l.until = Instant::now() + LEVEL;
+                }
+                let all = self.st.cfg.quick.all_screens;
+                if all {
+                    for x in &mut self.st.screens {
+                        x.level = v;
+                        let _ = self.to.light.send(smooth_platform::power::Cmd::Set(x.monitor, v));
+                    }
+                    if monitor.is_none() || self.st.screens.is_empty() {
+                        let _ = self.to.light.send(smooth_platform::power::Cmd::Panel(v));
+                    }
+                } else if let Some(m) = monitor {
+                    let mut matched = false;
+                    for x in self.st.screens.iter_mut().filter(|x| x.monitor == m) {
+                        x.level = v;
+                        matched = true;
+                        let _ = self.to.light.send(smooth_platform::power::Cmd::Set(m, v));
+                    }
+                    if !matched {
+                        let _ = self.to.light.send(smooth_platform::power::Cmd::Panel(v));
+                    }
+                } else {
+                    let _ = self.to.light.send(smooth_platform::power::Cmd::Panel(v));
+                    if self.st.screens.len() == 1 {
+                        self.st.screens[0].level = v;
+                    }
+                }
+                if monitor.is_none() || self.st.screens.len() <= 1 {
+                    self.st.bright = Some((v * 100.0).round() as u8);
+                }
+                self.dirty |= topic::PILL | topic::SOUND;
             }
             Slide::Seek => {
                 if let Some(t) = &mut self.st.track {
@@ -961,10 +1005,26 @@ impl App {
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::CoverSoftness => self.set(|c| c.pill.cover_softness = (v * 100.0).round()),
+            Slide::GlassRefraction => self.slide_liquid(|c| c.look.glass_refraction = (v * 100.0).round()),
+            Slide::GlassDepth => self.slide_liquid(|c| c.look.glass_depth = (4.0 + v * 56.0).round()),
+            Slide::GlassDispersion => self.slide_liquid(|c| c.look.glass_dispersion = (v * 100.0).round()),
+            Slide::GlassFrost => self.slide_liquid(|c| c.look.glass_frost = (v * 48.0).round() * 0.5),
+            Slide::GlassLightAngle => self.slide_liquid(|c| c.look.glass_light_angle = (-180.0 + v * 360.0).round()),
+            Slide::GlassLightIntensity => self.slide_liquid(|c| c.look.glass_light_intensity = (v * 100.0).round()),
+            Slide::GlassSplay => self.slide_liquid(|c| c.look.glass_splay = (v * 100.0).round()),
+            Slide::GlassBorder => self.slide_liquid(|c| c.look.glass_border = (v * 100.0).round()),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        if matches!(s, Slide::Volume | Slide::App(_)) && self.st.volume_until.is_some() {
+            self.st.volume_until = Some(Instant::now() + LEVEL);
+        }
+        if matches!(s, Slide::Light) {
+            if let Some(l) = &mut self.st.light {
+                l.until = Instant::now() + LEVEL;
+            }
+        }
         match (s, &self.st.track) {
             // A song is moved once, when the finger lifts.
             (Slide::Seek, Some(t)) => {
@@ -1138,7 +1198,24 @@ impl App {
         }
         let island = self.screens[n].surface(slot).and_then(|s| if let What::Island(i) = s.what { Some(i) } else { None });
         let keyboard = place.and_then(|p| self.screens[n].spot(slot, p)).is_some_and(|(s, _)| matches!(s.act, Act::Open(What::Menu(Menu::Keyboard))));
-        if island == Some(Island::Desktops) || island.is_some() && !keyboard && self.st.cfg.bar.scrolling == Scrolling::Desktops {
+        let pill_now = (island == Some(Island::Pill)).then(|| self.st.pill(self.screens[n].m.id));
+        if matches!(pill_now, Some(Pill::Light | Pill::Volume)) {
+            self.turned += turn.delta;
+            let steps = self.turned / 60;
+            if steps != 0 {
+                self.turned -= steps * 60;
+                if pill_now == Some(Pill::Light) {
+                    self.brightness_step(None, steps);
+                } else if let Some(l) = self.st.louder.clone() {
+                    self.slide_to(&Slide::App(l.exe), (l.volume + steps as f32 / 100.0).clamp(0.0, 1.0));
+                } else {
+                    self.volume(steps);
+                }
+            }
+            return;
+        }
+        let shift_light = matches!(island, Some(Island::Pill | Island::Status)) && !keyboard && win::held(VK_SHIFT);
+        if island == Some(Island::Desktops) || island.is_some() && !keyboard && !shift_light && self.st.cfg.bar.scrolling == Scrolling::Desktops {
             // Down is on to the next one, as in a list.
             let steps = self.steps.turn(turn.delta, turn.fine, Instant::now());
             return self.next_desk(-steps as isize);
@@ -1157,7 +1234,11 @@ impl App {
             let steps = self.turned / 60;
             if steps != 0 {
                 self.turned -= steps * 60;
-                self.volume(steps);
+                if shift_light {
+                    self.brightness_step(Some(self.screens[n].m.id), steps);
+                } else {
+                    self.volume(steps);
+                }
             }
             return;
         }
@@ -1222,7 +1303,15 @@ impl App {
         match s {
             Slide::Volume => Some(self.st.sound.volume),
             Slide::Brightness(m) => self.st.screens.iter().find(|x| x.monitor == *m).map(|x| x.level),
-            Slide::App(exe) => self.st.sound.sessions.iter().find(|x| x.exe.eq_ignore_ascii_case(exe)).map(|x| x.volume),
+            Slide::Light => self.st.light.map(|l| l.level),
+            Slide::App(exe) => self
+                .st
+                .sound
+                .sessions
+                .iter()
+                .find(|x| x.exe.eq_ignore_ascii_case(exe))
+                .map(|x| x.volume)
+                .or_else(|| self.st.louder.as_ref().filter(|l| l.exe.eq_ignore_ascii_case(exe)).map(|l| l.volume)),
             _ => None,
         }
     }
@@ -1254,8 +1343,16 @@ impl App {
     }
     pub fn brightness_shown(&mut self, percent: u8) {
         self.st.hush();
-        self.st.light = Some((percent as f32 / 100.0, Instant::now() + LEVEL));
+        self.st.light = Some(Light { level: percent as f32 / 100.0, monitor: None, until: Instant::now() + LEVEL });
         self.dirty |= topic::PILL;
+    }
+    /// Brighter or darker: that screen, or else whichever the pill shows.
+    pub fn brightness_step(&mut self, monitor: Option<isize>, steps: i32) {
+        let Some((now, target)) = light_target(&self.st, monitor) else { return };
+        let next = (now + steps as f32 / 100.0).clamp(0.0, 1.0);
+        self.st.hush();
+        self.st.light = Some(Light { level: next, monitor: target, until: Instant::now() + LEVEL });
+        self.slide_to(&Slide::Light, next);
     }
 
     // Text.
@@ -1502,6 +1599,8 @@ impl App {
                 }
                 return self.show_folder(None);
             }
+            // With words in the field, Esc first leaves them; the next one goes back.
+            VK_ESCAPE if self.st.apps_folder.is_some() && self.st.draft(Field::Search).trim().is_empty() => return self.show_apps_folder(None),
             VK_ESCAPE if self.st.peek && self.panel() == Some(&What::Clips) => return self.peek(),
             VK_ESCAPE => {
                 match self.st.field {
@@ -1915,6 +2014,10 @@ impl App {
             }
             Key::Lock(num, on) => self.hint(g::KEYBOARD, if num { "Num Lock" } else { "Caps Lock" }, if on { tr("On") } else { tr("Off") }),
             Key::Switch(back) | Key::SwitchApp(back) => {
+                if self.touchpad_switching {
+                    self.touchpad_switching = false;
+                    self.touchpad.cancel();
+                }
                 // Not the list that is left while typing: nothing may match that.
                 if self.switch_all.is_empty() {
                     self.begin_switch(back, matches!(k, Key::SwitchApp(_)));
@@ -1924,13 +2027,52 @@ impl App {
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
-            Key::SwitchDone => {
-                let to = self.st.switch.get(self.st.selected).copied();
-                self.end_switch(to.is_none());
-                if let Some(h) = to {
-                    wins::activate(h);
+            Key::SwitchDone => self.commit_switch(),
+        }
+    }
+    fn commit_switch(&mut self) {
+        let to = self.st.switch.get(self.st.selected).copied();
+        self.end_switch(to.is_none());
+        if let Some(h) = to {
+            wins::activate(h);
+        }
+    }
+    fn touchpad_frame(&mut self, frame: smooth_core::touchpad::TouchFrame) {
+        if !self.touchpad_on {
+            return;
+        }
+        if self.game || keys::SWITCHING.load(Relaxed) || (!self.switch_all.is_empty() && !self.touchpad_switching) {
+            self.touchpad.cancel();
+            return;
+        }
+        use smooth_core::touchpad::TouchAction;
+        match self.touchpad.feed(frame) {
+            TouchAction::None => {}
+            TouchAction::Step(dir) => {
+                if !self.touchpad_switching {
+                    self.gather_switch(dir < 0, false);
+                    if self.switch_all.is_empty() {
+                        self.touchpad.cancel();
+                        return;
+                    }
+                    self.touchpad_switching = true;
+                    self.open(What::Switcher, Some(self.switch_on), None);
+                } else {
+                    self.choose(dir as isize);
                 }
             }
+            TouchAction::Commit => {
+                if self.touchpad_switching {
+                    self.commit_switch();
+                }
+            }
+            TouchAction::Cancel => {
+                if self.touchpad_switching {
+                    self.end_switch(true);
+                }
+            }
+            TouchAction::Up => keys::task_view(),
+            TouchAction::Down => self.show_desktop(),
         }
     }
     /// What Windows does with Win and a letter. Only asked for when Windows did not get to see the keys.
@@ -1960,7 +2102,7 @@ impl App {
         util::thread("open", move || crate::acts::tell(&link, crate::acts::launch(&tools, &program), crate::acts::named(&program)));
     }
     /// Gather the windows to choose from. `same`: only those of the app in front.
-    fn begin_switch(&mut self, back: bool, same: bool) {
+    fn gather_switch(&mut self, back: bool, same: bool) {
         use smooth_core::tasks::{begin, by_use, nearby};
         self.windows();
         self.switch_on = self.here();
@@ -1979,6 +2121,9 @@ impl App {
         st.switch = list.clone();
         self.switch_all = list;
         st.drafts.remove(&Field::Filter);
+    }
+    fn begin_switch(&mut self, back: bool, same: bool) {
+        self.gather_switch(back, same);
         // A quick press switches at once, without showing anything.
         self.after(Tick::Switcher, 90);
     }
@@ -1994,7 +2139,7 @@ impl App {
             self.open(What::Switcher, Some(self.switch_on), None);
         }
     }
-    fn end_switch(&mut self, back: bool) {
+    pub(crate) fn end_switch(&mut self, back: bool) {
         if self.panel() == Some(&What::Switcher) {
             self.close(back);
         } else {
@@ -2004,6 +2149,10 @@ impl App {
     pub fn clear_switch(&mut self) {
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
+        if self.touchpad_switching {
+            self.touchpad_switching = false;
+            self.touchpad.cancel();
+        }
         self.st.switch.clear();
         self.st.pointed = None;
         self.switch_all.clear();
@@ -2393,6 +2542,26 @@ impl App {
     }
 }
 
+/// Choose the brightness level and screen target for stepping with the mouse wheel. `over`: the screen that is meant,
+/// or else whichever the pill shows.
+fn light_target(st: &State, over: Option<isize>) -> Option<(f32, Option<isize>)> {
+    let shown = st.light.filter(|l| l.until > Instant::now()).map(|l| (l.level, l.monitor));
+    let Some(monitor) = over else { return shown };
+    let own = st.screens.iter().find(|s| s.monitor == monitor);
+    // What the pill shows is newer than what is known of the screens, but it may be about another one.
+    let same = |to: Option<isize>| match to {
+        Some(m) => m == monitor,
+        None => own.is_none() || st.screens.len() == 1,
+    };
+    if let Some(l) = shown.filter(|l| st.cfg.quick.all_screens || same(l.1)) {
+        Some(l)
+    } else if let Some(s) = own.or_else(|| st.screens.first().filter(|_| st.cfg.quick.all_screens)) {
+        Some((s.level, Some(s.monitor)))
+    } else {
+        st.bright.map(|b| (b as f32 / 100.0, None))
+    }
+}
+
 /// What moving the pointer means for the window that is shown whole.
 #[derive(Debug, PartialEq)]
 enum Peek {
@@ -2576,5 +2745,28 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+    #[test]
+    fn light_target_prefers_active_pill_then_screen_then_panel() {
+        let look = util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        assert_eq!(light_target(&st, Some(1)), None);
+        st.bright = Some(40);
+        assert_eq!(light_target(&st, Some(1)), Some((0.4, None)));
+        st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.25 });
+        assert_eq!(light_target(&st, Some(1)), Some((0.4, None)));
+        assert_eq!(light_target(&st, Some(2)), Some((0.25, Some(2))));
+        st.cfg.quick.all_screens = true;
+        assert_eq!(light_target(&st, Some(1)), Some((0.25, Some(2))));
+        st.light = Some(Light { level: 0.8, monitor: Some(7), until: Instant::now() + Duration::from_secs(60) });
+        assert_eq!(light_target(&st, Some(1)), Some((0.8, Some(7))));
+        assert_eq!(light_target(&st, None), Some((0.8, Some(7))));
+        // Each screen has its own, whatever the pill still shows of the last one.
+        st.cfg.quick.all_screens = false;
+        st.screens.push(smooth_platform::power::Screen { monitor: 7, level: 0.7 });
+        assert_eq!([2, 7].map(|m| light_target(&st, Some(m))), [Some((0.25, Some(2))), Some((0.8, Some(7)))]);
+        assert_eq!(light_target(&st, None), Some((0.8, Some(7))));
+        st.light = Some(Light { level: 0.6, monitor: None, until: Instant::now() + Duration::from_secs(60) });
+        assert_eq!([1, 2].map(|m| light_target(&st, Some(m))), [Some((0.6, None)), Some((0.25, Some(2)))]);
     }
 }

@@ -1,14 +1,15 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::applist::{self, Row};
-use smooth_core::color::{rgb, Color};
+use smooth_core::applist::{self, Cell, Row};
 use smooth_core::config::{AppsAs, StartAt, StartSize};
 use smooth_core::i18n::tr;
 use smooth_core::start::Tile;
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
+const PHONE_GAP: f32 = 24.0;
+const PHONE_W: f32 = 264.0;
 const TILE: f32 = 92.0;
 const COLUMN: f32 = 604.0 / 6.0;
 pub const ICON_SIZE: f32 = 40.0;
@@ -21,9 +22,11 @@ const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
-/// What stands above the recent files and all apps.
+/// What stands above the most used apps, the recent files and all apps.
 const HEADING: f32 = 34.0;
 const FILE: f32 = 48.0;
+/// The header of a folder of all apps in the grid, and the gap under it.
+const APPS_FOLDER_HEAD: f32 = 44.0;
 /// All apps as a list: a letter, and an app or a folder.
 const LETTER: f32 = 30.0;
 const APP: f32 = 42.0;
@@ -45,15 +48,70 @@ pub fn cols(st: &State, folder: bool) -> usize {
         shape(st).0
     }
 }
-/// The apps listed below the pins. What only uninstalls one is left to the search.
+/// The companion only joins Start on a screen wide enough for both, and
+/// only while a phone is actually connected.
+fn show_phone(st: &State, ctx: Ctx) -> bool {
+    st.cfg.search.phone_link && st.phone.connected && !searching(st) && ctx.w >= 940.0
+}
+/// The apps that may be listed. What only uninstalls one is left to the search.
+fn shown(st: &State) -> Vec<&smooth_platform::apps::App> {
+    st.apps.iter().filter(|a| !a.uninstalls && !st.cfg.search.hidden.contains(&a.id)).collect()
+}
+/// The apps listed below the pins.
 fn listed(st: &State) -> Vec<&smooth_platform::apps::App> {
+    if st.cfg.search.all_apps {
+        shown(st)
+    } else {
+        vec![]
+    }
+}
+/// The apps with the most screen time that are not among the pins above them anyway: one row.
+fn used(st: &State) -> Vec<&smooth_platform::apps::App> {
     let s = &st.cfg.search;
-    st.apps.iter().filter(|a| s.all_apps && !a.uninstalls && !s.hidden.contains(&a.id)).collect()
+    if !s.most_used {
+        return vec![];
+    }
+    let pins = st.start_pins();
+    let apps = st.screen.most_used(st.today()).into_iter().filter(|id| !(s.pinned && pins.contains(id) || s.hidden.iter().any(|h| h == id)));
+    apps.filter_map(|id| st.apps.iter().find(|a| a.id == id && !a.uninstalls)).take(cols(st, false)).collect()
 }
 /// The same as a list.
 fn rows(st: &State) -> Vec<Row> {
     let apps: Vec<(&str, &str)> = listed(st).iter().map(|a| (a.name.as_str(), if st.cfg.search.folders { a.folder.as_str() } else { "" })).collect();
     applist::rows(&apps, &st.open_folders)
+}
+/// The tiles of the grid: in folders mode the same grouping as the list, else every app on its own.
+fn cells_of(st: &State, all: &[&smooth_platform::apps::App]) -> Vec<Cell> {
+    if st.cfg.search.apps_as == AppsAs::Grid && st.cfg.search.folders {
+        let apps: Vec<(&str, &str)> = all.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect();
+        applist::grid(&apps)
+    } else {
+        alone(all)
+    }
+}
+fn alone(all: &[&smooth_platform::apps::App]) -> Vec<Cell> {
+    (0..all.len()).map(Cell::App).collect()
+}
+/// The apps in the folder of the Windows menu with this name, grouped as in the list. A pinned one is there without
+/// that list or its folders too, and falls back on the apps it was pinned with.
+pub fn folder_apps<'a>(st: &'a State, name: &str) -> Option<Vec<&'a smooth_platform::apps::App>> {
+    let pins = st.start_pins();
+    let pinned = pins.windows_folder(name);
+    if pinned.is_none() && !(st.cfg.search.all_apps && st.cfg.search.folders) {
+        return None;
+    }
+    let all = shown(st);
+    let apps: Vec<(&str, &str)> = all.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect();
+    let now = applist::grid(&apps).into_iter().find_map(|c| match c {
+        Cell::Folder { name: n, apps } if n == name => Some(apps.into_iter().map(|i| all[i]).collect()),
+        _ => None,
+    });
+    now.or_else(|| Some(pinned?.apps.iter().filter_map(|id| st.apps.iter().find(|a| a.id == *id)).collect()))
+}
+/// The folder of the Windows menu that Start is inside, with its apps.
+fn open_folder(st: &State) -> Option<(&str, Vec<&smooth_platform::apps::App>)> {
+    let name = st.apps_folder.as_deref()?;
+    Some((name, folder_apps(st, name)?))
 }
 fn row_height(r: &Row) -> f32 {
     if matches!(r, Row::Letter(_)) {
@@ -64,9 +122,20 @@ fn row_height(r: &Row) -> f32 {
 }
 /// The letters all apps begin with, and how far down each of them is.
 pub fn letters(st: &State) -> Vec<(char, f32)> {
-    let mut y = pins_height(st, usize::MAX) + files_height(st) + HEADING;
+    if let Some((_, apps)) = open_folder(st) {
+        return applist::letters(apps.iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, APPS_FOLDER_HEAD + (i / cols(st, false)) as f32 * TILE)).collect();
+    }
+    let mut y = pins_height(st, usize::MAX) + used_height(st) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
-        AppsAs::Grid => applist::letters(listed(st).iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect(),
+        AppsAs::Grid => {
+            let all = listed(st);
+            let cells = cells_of(st, &all);
+            let names = cells.iter().map(|c| match c {
+                Cell::Folder { name, .. } => name.as_str(),
+                Cell::App(at) => all[*at].name.as_str(),
+            });
+            applist::letters(names).into_iter().map(|(l, i)| (l, y + (i / cols(st, false)) as f32 * TILE)).collect()
+        }
         AppsAs::List => {
             let mut out = vec![];
             for r in rows(st) {
@@ -91,6 +160,13 @@ fn pins_height(st: &State, most: usize) -> f32 {
     let count = st.cfg.bar.start_pins.as_ref().map_or_else(|| st.pins().len(), |p| p.0.len());
     HEADER + count.div_ceil(cols(st, false)).clamp(1, most) as f32 * TILE
 }
+fn used_height(st: &State) -> f32 {
+    if used(st).is_empty() {
+        0.0
+    } else {
+        HEADING + TILE
+    }
+}
 fn files_height(st: &State) -> f32 {
     match recent(st) {
         0 => 0.0,
@@ -98,17 +174,20 @@ fn files_height(st: &State) -> f32 {
     }
 }
 fn list_height(st: &State) -> f32 {
+    if let Some((_, apps)) = open_folder(st) {
+        return APPS_FOLDER_HEAD + apps.len().div_ceil(cols(st, false)).max(1) as f32 * TILE;
+    }
     let apps = match st.cfg.search.apps_as {
         _ if listed(st).is_empty() => 0.0,
-        AppsAs::Grid => HEADING + listed(st).len().div_ceil(cols(st, false)) as f32 * TILE,
+        AppsAs::Grid => HEADING + cells_of(st, &listed(st)).len().div_ceil(cols(st, false)) as f32 * TILE,
         AppsAs::List => HEADING + rows(st).iter().map(row_height).sum::<f32>(),
     };
-    pins_height(st, usize::MAX) + files_height(st) + apps
+    pins_height(st, usize::MAX) + used_height(st) + files_height(st) + apps
 }
-/// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
+/// The first rows of pins, the most used apps, the recent files, and enough of all apps to see that there is more below.
 fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    pins_height(st, pins) + used_height(st) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -122,10 +201,12 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 }
 /// While nothing is looked for.
 fn rest(st: &State, ctx: Ctx) -> (f32, f32) {
-    let w = 2.0 * PAD + shape(st).0 as f32 * COLUMN;
+    let phone = show_phone(st, ctx);
+    let w = 2.0 * PAD + shape(st).0 as f32 * COLUMN + if phone { PHONE_GAP + PHONE_W } else { 0.0 };
     // In the middle of the screen it leaves the bar alone.
     let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle { (2.0 * crate::layout::strip(st)).max(120.0) } else { 24.0 };
-    (w.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + shown_height(st) + 10.0 + 40.0 + PAD).min(room))
+    let h = PAD + 48.0 + 12.0 + shown_height(st) + 10.0 + 40.0 + PAD;
+    (w.min(ctx.w - 24.0), if phone { h.max(490.0) } else { h }.min(room))
 }
 /// Where it is in the middle of the screen. The field stays where it is when typing turns Start into search.
 pub fn middle(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
@@ -136,6 +217,12 @@ pub fn middle(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
+    if show_phone(st, ui.ctx) {
+        let phone = a.cut_right(PHONE_W);
+        let sep = a.cut_right(PHONE_GAP);
+        ui.p.fill(rect(sep.cx(), sep.y + 4.0, 1.0, sep.h - 8.0), 0.5, c.line);
+        phone_pane(ui, phone);
+    }
     ui.field(a.cut_top(48.0), Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
     if searching(st) {
@@ -173,6 +260,133 @@ pub fn draw(ui: &mut Ui) {
         ui.icon_button(b.center(36.0, 36.0), gl, l, act).tip = Some(l.into());
     }
 }
+fn phone_pane(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let p = &st.phone;
+
+    // Footer aligned with Start's bottom bar.
+    let mut foot = a.cut_bottom(40.0);
+    a.cut_bottom(10.0);
+    let set_btn = foot.cut_right(36.0).center(34.0, 34.0);
+    ui.icon_button(set_btn, g::SETTINGS, tr("Phone Link settings"), Act::Url(p.settings_url.clone())).tip = Some(tr("Phone Link settings").into());
+    if let Some(screen_url) = &p.screen_url {
+        foot.cut_right(4.0);
+        let scr_btn = foot.cut_right(36.0).center(34.0, 34.0);
+        ui.icon_button(scr_btn, g::CAST, tr("Phone screen"), Act::Url(screen_url.clone())).tip = Some(tr("Phone screen").into());
+    }
+    foot.cut_right(6.0);
+    ui.button(foot.inset(0.0, 3.0), Some(g::PHONE), tr("Phone Link"), Kind::Normal, Act::Url(p.open_url.clone())).tip = Some(tr("Open Phone Link").into());
+
+    // Header card: phone screen preview, device name, status and battery.
+    let head = a.cut_top(86.0);
+    ui.card(head);
+    let head_url = p.screen_url.clone().unwrap_or_else(|| p.open_url.clone());
+    let head_tip = if p.screen_url.is_some() { tr("Phone screen") } else { tr("Open Phone Link") };
+    ui.spot(head, head_tip, 16.0, Act::Url(head_url)).tip = Some(head_tip.into());
+    let mut inner = head.inset(12.0, 11.0);
+    let bezel = inner.cut_left(38.0).center(38.0, 64.0);
+    ui.p.fill(bezel, 9.0, c.well);
+    ui.p.stroke(bezel, 9.0, 1.0, c.line);
+    if let Some(bmp) = &p.screen_thumb {
+        ui.p.image(bmp, bezel.inset(2.0, 2.0), 7.0, 1.0);
+    } else {
+        ui.p.icon(g::PHONE, bezel, 20.0, c.accent);
+    }
+    inner.cut_left(12.0);
+    let title = if p.device_name.is_empty() { tr("Phone Link") } else { p.device_name.as_str() };
+    ui.text(title, inner.cut_top(22.0), 14.0, 600, c.text);
+    let mut st_row = inner.cut_top(18.0);
+    let dot_col = if p.connected { c.good } else { c.faint };
+    ui.p.circle(st_row.x + 4.0, st_row.cy(), 3.5, dot_col);
+    st_row.cut_left(13.0);
+    let st_label = if p.connected { tr("Connected") } else { tr("Not connected") };
+    ui.text(st_label, st_row, 11.5, 400, c.dim);
+    inner.cut_top(4.0);
+    let mut badges = inner.cut_top(20.0);
+    if let Some(pct) = p.battery {
+        let idx = ((pct as usize + 5) / 10).min(10);
+        let bcol = if pct <= 15 {
+            c.bad
+        } else if pct >= 80 {
+            c.good
+        } else {
+            c.dim
+        };
+        let pct_s = format!("{pct}%");
+        let bw = ui.p.measure(&pct_s, 11.5, 600).ceil() + 38.0;
+        let pill = badges.cut_left(bw.min(badges.w));
+        ui.p.fill(pill, 7.0, c.well);
+        let mut pr = pill.inset(6.0, 0.0);
+        ui.p.icon(g::BATTERY[idx], pr.cut_left(15.0), 13.0, bcol);
+        pr.cut_left(4.0);
+        ui.text(&pct_s, pr, 11.5, 600, c.text);
+        badges.cut_left(6.0);
+    }
+    if p.bluetooth && badges.w >= 24.0 {
+        let bt = badges.cut_left(24.0);
+        ui.p.fill(bt, 7.0, c.well);
+        ui.p.icon(g::BLUETOOTH, bt, 12.0, c.accent);
+    }
+
+    // 2x2 Quick Actions grid (Calls, Messages, Photos, Send files).
+    a.cut_top(10.0);
+    // Short tips only: the pane sits at Start's right edge, where a long
+    // tooltip would run past the panel and get clipped.
+    let actions = [(g::CALL, tr("Calls"), &p.calls_url), (g::MESSAGE, tr("Messages"), &p.messages_url), (g::PICTURE, tr("Photos"), &p.photos_url), (g::SHARE, tr("Send files"), &p.files_url)];
+    for (row_idx, pair) in actions.chunks(2).enumerate() {
+        if row_idx > 0 {
+            a.cut_top(8.0);
+        }
+        let row = a.cut_top(58.0);
+        for ((gl, label, url), cell) in pair.iter().zip(row.columns(2, 8.0)) {
+            ui.card(cell);
+            let sp = ui.spot(cell, label, 14.0, Act::Url((*url).clone()));
+            sp.tip = Some((*label).into());
+            ui.p.icon(*gl, rect(cell.x, cell.y + 8.0, cell.w, 24.0), 17.0, c.accent);
+            ui.center(label, rect(cell.x + 6.0, cell.bottom() - 22.0, cell.w - 12.0, 16.0), 11.5, 500, c.text);
+        }
+    }
+
+    // Recent phone activity (messages, calls, photos).
+    a.cut_top(12.0);
+    ui.text(tr("Recent activity"), a.cut_top(24.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    if p.recent.is_empty() {
+        ui.para(tr("Open Phone Link to see recent calls, messages and photos"), a.inset(4.0, 6.0), 11.5, c.faint);
+        return;
+    }
+    for item in &p.recent {
+        if a.h < 46.0 {
+            break;
+        }
+        let row = a.cut_top(48.0).inset(0.0, 2.0);
+        let sp = ui.spot(row, &item.title, 12.0, Act::Url(item.url.clone()));
+        if !item.tip.is_empty() && item.tip.chars().count() <= 48 {
+            sp.tip = Some(item.tip.clone());
+        }
+        let mut r = row.inset(6.0, 0.0);
+        let thumb_r = r.cut_left(34.0).center(34.0, 34.0);
+        if let Some(bmp) = &item.thumb {
+            ui.p.image(bmp, thumb_r, if item.round { 17.0 } else { 8.0 }, 1.0);
+        } else {
+            ui.p.fill(thumb_r, if item.round { 17.0 } else { 8.0 }, c.track);
+            let gl = match item.kind {
+                smooth_core::phone::RecentKind::Message => g::MESSAGE,
+                smooth_core::phone::RecentKind::Call => g::CALL,
+                smooth_core::phone::RecentKind::Photo => g::PICTURE,
+                smooth_core::phone::RecentKind::Other => g::PHONE,
+            };
+            ui.p.icon(gl, thumb_r, 15.0, c.dim);
+        }
+        r.cut_left(10.0);
+        if item.sub.is_empty() {
+            ui.text(&item.title, r, 12.5, 600, c.text);
+        } else {
+            ui.text(&item.title, rect(r.x, r.y + 5.0, r.w, 18.0), 12.5, 600, c.text);
+            ui.text(&item.sub, rect(r.x, r.y + 23.0, r.w, 16.0), 11.5, 400, c.dim);
+        }
+    }
+}
+
 fn recent(st: &State) -> usize {
     if st.cfg.search.recent {
         st.recent.len().min(6)
@@ -207,24 +421,12 @@ fn folder_icon<'a>(ui: &Ui, r: Rect, apps: impl Iterator<Item = &'a str> + Clone
     if !ui.p.sees(r.inset(-4.0, -4.0)) {
         return;
     }
-    if ui.c.edge.is_some() {
-        ui.plate(r, FOLDER_RADIUS, ui.c.card);
+    // A faint plate in the theme's own colours, with a hairline: the little pictures say what is in it.
+    // In a contrast theme `plate` already draws the outline.
+    ui.plate(r, FOLDER_RADIUS, ui.c.card);
+    if ui.c.edge.is_none() {
+        ui.p.stroke(r, FOLDER_RADIUS, 1.0, ui.c.line);
     }
-    let (shadow, top, bottom, rim) = if ui.c.edge.is_some() {
-        (0.0, Color::WHITE.alpha(0.0), Color::WHITE.alpha(0.0), 0.0)
-    } else if ui.c.dark {
-        (0.24, Color::WHITE.alpha(0.33), rgb(0xb9c9ec).alpha(0.18), 0.26)
-    } else {
-        (0.115, Color::WHITE.alpha(0.90), rgb(0xfafcff).alpha(0.46), 0.84)
-    };
-    for i in (0..5).rev() {
-        let spread = i as f32 * 0.42;
-        let shade = rgb(0x02091b).alpha(shadow * (5 - i) as f32 / 15.0);
-        ui.p.fill(r.inset(-spread, -spread).offset(0.0, 1.35), FOLDER_RADIUS + spread, shade);
-    }
-    ui.p.fill_gradient(r, FOLDER_RADIUS, &[(0.0, top), (1.0, bottom)], false);
-    ui.p.stroke(r, FOLDER_RADIUS, 0.9, Color::WHITE.alpha(rim));
-    ui.p.stroke(r.inset(1.0, 1.0), FOLDER_RADIUS - 1.0, 0.5, Color::WHITE.alpha(0.08));
     let preview = apps.take(4);
     let count = preview.clone().count();
     for (i, id) in preview.enumerate() {
@@ -334,7 +536,7 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
                 Tile::Folder(id) => {
                     let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
                     let s = ui.spot(q, &f.name, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::StartFolder(*id)));
+                    s.alt = Act::Open(What::Menu(if f.windows { Menu::AppsFolder(f.name.clone()) } else { Menu::StartFolder(*id) }));
                     s.detail = tr("Folder").into();
                     s.tip = Some(f.name.clone());
                 }
@@ -349,15 +551,35 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
     }
 }
 
+/// Inside a folder of all apps: back and its name over the same tiles as outside.
+fn apps_folder_body(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some((name, apps)) = open_folder(st) else { return };
+    let mut head = a.cut_top(36.0);
+    ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::AppFolderBack);
+    head.cut_left(8.0);
+    ui.text(name, head, 15.0, 600, c.text);
+    a.cut_top(APPS_FOLDER_HEAD - 36.0);
+    tiles(ui, &mut a, &apps, &alone(&apps));
+}
+
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     if searching(st) {
         return result_rows(ui, a);
     }
+    if st.apps_folder.is_some() && open_folder(st).is_some() {
+        return apps_folder_body(ui, a);
+    }
     if st.cfg.search.pinned {
         ui.text(tr("Pinned"), a.cut_top(HEADER).inset(6.0, 0.0), 13.0, 600, c.dim);
         grid(ui, &mut a, None);
+    }
+    let used = used(st);
+    if !used.is_empty() {
+        ui.text(tr("Most used"), a.cut_top(HEADING).inset(6.0, 0.0), 13.0, 600, c.dim);
+        tiles(ui, &mut a, &used, &alone(&used));
     }
     if recent(st) > 0 {
         ui.text(tr("Recent"), a.cut_top(HEADING).inset(6.0, 0.0), 13.0, 600, c.dim);
@@ -385,13 +607,32 @@ pub fn body(ui: &mut Ui) {
     if st.cfg.search.apps_as == AppsAs::List {
         return list(ui, a);
     }
-    let cols = cols(st, false);
-    for row in listed(st).chunks(cols) {
-        for (app, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
+    let all = listed(st);
+    tiles(ui, &mut a, &all, &cells_of(st, &all));
+}
+
+/// Apps and folders of them next to each other, in as many rows as it takes.
+fn tiles(ui: &mut Ui, a: &mut Rect, all: &[&smooth_platform::apps::App], cells: &[Cell]) {
+    let cols = cols(ui.st, false);
+    for row in cells.chunks(cols) {
+        for (cell, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
             let q = r.inset(4.0, 3.0);
-            ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
-            app_icon(ui, tile_icon(q), &app.id);
-            tile_name(ui, r, &app.name);
+            match cell {
+                Cell::App(at) => {
+                    let app = all[*at];
+                    ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
+                    app_icon(ui, tile_icon(q), &app.id);
+                    tile_name(ui, r, &app.name);
+                }
+                Cell::Folder { name, apps } => {
+                    let s = ui.spot(q, name, 16.0, Act::AppFolder(name.clone()));
+                    s.alt = Act::Open(What::Menu(Menu::AppsFolder(name.clone())));
+                    s.detail = tr("Folder").into();
+                    s.tip = Some(name.clone());
+                    folder_icon(ui, tile_icon(q), apps.iter().map(|&i| all[i].id.as_str()));
+                    tile_name(ui, r, name);
+                }
+            }
         }
     }
 }
@@ -565,6 +806,57 @@ mod tests {
         assert_eq!(listed(&st).len(), 6);
         (st.cfg.search.pinned, st.cfg.search.all_apps) = (false, false);
         assert_eq!(list_height(&st), 0.0);
+    }
+    #[test]
+    fn the_most_used_apps_are_one_row_without_what_is_pinned_or_hidden() {
+        let mut st = state(Config::default());
+        st.apps = (0..9).map(|i| smooth_platform::apps::App { id: i.to_string(), name: i.to_string(), ..Default::default() }).collect();
+        st.taskbar_pins = vec!["1".into()];
+        st.cfg.search.hidden = vec!["2".into()];
+        let day = st.today();
+        for i in 0..9 {
+            st.screen.add(day, &i.to_string(), 90 - i);
+        }
+        st.screen.add(day, "gone", 999);
+        let ids = |st: &State| used(st).iter().map(|a| a.id.clone()).collect::<String>();
+        assert_eq!(ids(&st), "");
+        let (before, first) = (list_height(&st), letters(&st)[0].1);
+        st.cfg.search.most_used = true;
+        assert_eq!(ids(&st), "034567");
+        assert_eq!((list_height(&st), letters(&st)[0].1), (before + HEADING + TILE, first + HEADING + TILE));
+        // Without the pins above them, these are the only place for a pinned app.
+        st.cfg.search.pinned = false;
+        assert_eq!(ids(&st), "013456");
+        st.apps[0].uninstalls = true;
+        assert_eq!(ids(&st), "134567");
+    }
+
+    #[test]
+    fn the_grid_groups_apps_as_the_list_does() {
+        let mut st = state(Config::default());
+        let app = |name: &str, folder: &str| smooth_platform::apps::App { id: name.into(), name: name.into(), folder: folder.into(), ..Default::default() };
+        st.apps = vec![app("Delta", "Tools"), app("Alpha", "Tools"), app("Calc", ""), app("Beta", "tools"), app("Echo", "Solo")];
+        (st.cfg.search.pinned, st.cfg.search.recent, st.cfg.search.folders) = (false, false, true);
+        let all = listed(&st);
+        assert_eq!(cells_of(&st, &all), [Cell::App(2), Cell::App(4), Cell::Folder { name: "Tools".into(), apps: vec![1, 3, 0] }], "a folder of one stays a plain app tile");
+        let top = HEADING;
+        assert_eq!(letters(&st), [('C', top), ('E', top), ('T', top)]);
+        assert_eq!(list_height(&st), HEADING + TILE);
+        st.apps_folder = Some("Tools".into());
+        let inside = |st: &State| open_folder(st).map(|(_, apps)| apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>());
+        assert_eq!(inside(&st).unwrap(), ["Alpha", "Beta", "Delta"], "pinning takes the apps as they are shown in the folder");
+        assert_eq!(list_height(&st), APPS_FOLDER_HEAD + TILE);
+        assert_eq!(letters(&st)[2], ('D', APPS_FOLDER_HEAD));
+        st.cfg.search.folders = false;
+        assert_eq!(inside(&st), None, "without folders there is no folder to be inside");
+        let mut pins = smooth_core::start::StartPins::default();
+        pins.set_windows_folder("Tools", &["Alpha".into(), "Delta".into()], true);
+        st.cfg.bar.start_pins = Some(pins);
+        st.cfg.search.all_apps = false;
+        assert_eq!(inside(&st).unwrap(), ["Alpha", "Beta", "Delta"], "a pinned one opens without the list and its folders");
+        assert_eq!(list_height(&st), APPS_FOLDER_HEAD + TILE);
+        st.apps.iter_mut().for_each(|a| a.folder.clear());
+        assert_eq!(inside(&st).unwrap(), ["Alpha", "Delta"], "and with what it was pinned with while the folders are not known");
     }
 
     #[test]
