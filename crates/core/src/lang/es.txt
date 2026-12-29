@@ -977,7 +977,6 @@ Auto = Automático
 Test notification = Notificación de prueba
 Shows a sample using your current settings = Muestra un ejemplo con tu configuración actual
 Show = Mostrar
-Auto = Auto
 Wallpaper Engine runs as administrator = Wallpaper Engine runs as administrator
 Run Smooth as administrator or lower Wallpaper Engine priority = Run Smooth as administrator or lower Wallpaper Engine priority
 No Wallpaper Engine wallpapers = No Wallpaper Engine wallpapers
