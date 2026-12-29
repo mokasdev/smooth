@@ -27,6 +27,7 @@ pub mod ics;
 pub mod jumps;
 pub mod keyboard;
 pub mod layout;
+pub mod live;
 pub mod logon;
 pub mod looks;
 pub mod lyrics;
