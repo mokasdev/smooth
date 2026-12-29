@@ -1505,9 +1505,9 @@ impl App {
         if !st.cfg.status.devices {
             return;
         }
-        let readings: Vec<_> = smooth_core::devices::of_bluetooth(&st.net.devices).chain(self.devices.receivers.iter().cloned()).collect();
-        st.met.extend(readings.iter().map(|r| (r.id.clone(), r.name.clone())));
+        let readings = smooth_core::devices::together(&st.net.devices, &self.devices.receivers);
         let now = self.devices.levels.update(readings, util::now());
+        st.met.extend(now.iter().map(|d| (d.id.clone(), d.name.clone())));
         if st.devices != now {
             st.devices = now;
             // The settings list them too.
@@ -1516,7 +1516,7 @@ impl App {
         // What is not said now is said later, if it is still low.
         if self.st.cfg.status.low_battery && !self.game && !self.quiet() {
             let low = smooth_core::devices::running_low(&mut self.devices.low, &self.st.devices, &self.st.cfg.status.low_battery_off);
-            let all: Vec<_> = low.iter().filter_map(|d| Some(smooth_core::i18n::pair(&d.name, smooth_core::i18n::percent(d.percent?)))).collect();
+            let all: Vec<_> = low.iter().filter_map(|d| Some(smooth_core::i18n::pair(&d.name, d.left()?))).collect();
             if !all.is_empty() {
                 self.say(tr("Battery low"), &all.join(comma()));
             }

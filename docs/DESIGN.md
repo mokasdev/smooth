@@ -214,12 +214,24 @@ goes, and the levels are read then and every ten minutes. Without the rings noth
 
 What makers send in their own way, mostly to a receiver in a USB port, is not known to Windows. `platform/devices.rs` asks the receivers it
 knows, once a minute while the rings are on, and not while the screen is off or a game runs. They are found by the vendor and product in their
-path, so no other device is ever opened, and they are only asked for their state. `core/devices.rs` has the two protocols, which follow the
-drivers of [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0). It also puts them together with those of
-Bluetooth. Devices sleep after seconds, so the last level is kept for half an hour and drawn paler. After that a device stays listed without a
+path, so no other device is ever opened, and they are only asked for their state. `core/devices.rs` has two of the protocols, which follow the
+drivers of [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor) (GPL-3.0), and `core/devices/` those of single makers,
+each with its source. It also puts them together with those of Bluetooth. Devices sleep after seconds, so the last level is kept for half an hour and drawn paler. After that a device stays listed without a
 number for as long as its receiver is there, but not on the bar. Low is said once, and again only after a charge.
+Of several with the same name all but the first have a number, which each keeps while it is there.
 
-A new receiver is a line in `RECEIVERS`, a function that asks, and a test of its frames. Try it with
+One that does not answer at all is left alone for one, two, four and then eight minutes (`Pace`); a receiver that says that its device sleeps
+is asked every minute, for that wakes nobody. A receiver of Logitech can have six devices. They say themselves what they are, with questions
+that every device with HID++ 2.0 understands, once in five minutes. Controllers of PlayStation are only listened to. The Xbox driver is asked
+through XInput, which knows four steps, and only while the path of an input device has the mark of such a controller. One on Bluetooth is known to
+both Windows and XInput, and nothing says which is which, so for each of them one of XInput is left out.
+
+Those in `SLOW` may take many seconds and come last, after the others were told. The Rapoo MT760 sends its level every three seconds while it
+moves; it is listened to for four, and a level counts for five minutes. The Evision receiver is only asked while nobody types, for a request
+between two keys can make a key repeat, and not listed before it has answered: many keyboards have its number. These and the ATK YOGO 75 Pro
+follow [BatteryHub v2.9](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/v2.9) by ferloom and contributors (GPL-3.0-or-later).
+
+A new device is a line in `PRODUCTS`, a function that asks, and a test of its frames. Never write to one that is not exactly known. Try it with
 `cargo run -p smooth-platform --example probe -- receivers`.
 
 ## Sticks and disks
