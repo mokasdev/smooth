@@ -107,8 +107,8 @@ impl App {
     fn clear_desktop(&mut self) {
         let here = |h: isize| wins::exists(h) && !wins::elsewhere(h);
         let open: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).filter(|h| here(*h) && !wins::minimized(*h)).collect();
-        self.away.retain(|h| here(*h) && wins::minimized(*h));
-        match show_desktop(&mut self.away, &open) {
+        self.away.retain(|h| wins::exists(*h) && wins::minimized(*h));
+        match show_desktop(&mut self.away, &open, here) {
             Desktop::Clear(all) => all.into_iter().for_each(wins::minimize),
             Desktop::Back(all) => {
                 let front = all.last().copied();
