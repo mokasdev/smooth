@@ -1940,7 +1940,7 @@ mod tests {
         let ctx = crate::ui::tests::screen(1080.0);
         let mut st = State::new(Default::default(), plain());
         st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
-        st.louder = Some(("player".into(), 0.4));
+        st.louder = Some(Louder { app: "player".into(), exe: "player.exe".into(), volume: 0.4, muted: false });
         st.cfg.pill.at_rest = AtRest::Dot;
         // An upright bar has the ring only where the pill cannot lie down.
         for (edge, no_place, ring) in [(Edge::Bottom, None, true), (Edge::Left, Some(ctx.monitor), true), (Edge::Left, None, false)] {
