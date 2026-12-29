@@ -976,7 +976,7 @@ impl App {
                 let now = Instant::now();
                 // A notification stays while it is pointed at, whether on a card or in the pill.
                 let over_note = matches!(self.hover, Some((_, Slot::Note, _)));
-                let over_pill = matches!(self.hover, Some((h, Slot::Bar(Island::Pill), _)) if self.screens.iter().any(|s| s.input == h && self.st.pill(s.m.id) == Pill::Toast));
+                let over_pill = self.over_toast();
                 if let Some(t) = &mut self.st.toast {
                     if over_note || over_pill {
                         t.until = t.until.max(now + Duration::from_secs(1));
@@ -3152,6 +3152,12 @@ impl App {
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) || self.shared()
+    }
+    /// Whether the pointer rests on the notification in the pill, and not on a panel that has taken the place of the pill.
+    pub fn over_toast(&self) -> bool {
+        let Some((h, Slot::Bar(Island::Pill), _)) = self.hover else { return false };
+        let pill = |s: &Overlay| s.surface(Slot::Bar(Island::Pill)).is_some_and(|p| p.what == What::Island(Island::Pill));
+        self.screens.iter().any(|s| s.input == h && pill(s) && self.st.toast_in_pill(s.m.id))
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {

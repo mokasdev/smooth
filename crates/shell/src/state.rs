@@ -1409,7 +1409,9 @@ impl State {
     }
     /// What the pill of that screen shows.
     pub fn pill(&self, monitor: isize) -> Pill {
-        let now = Instant::now();
+        self.pill_when(monitor, Instant::now())
+    }
+    fn pill_when(&self, monitor: isize, now: Instant) -> Pill {
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if self.light.is_some_and(|l| l.1 > now) {
@@ -1419,12 +1421,18 @@ impl State {
         } else if self.hint.as_ref().is_some_and(|h| h.until > now) {
             Pill::Hint
         } else {
-            self.pill_below(monitor)
+            self.pill_below_when(monitor, now)
         }
+    }
+    /// Whether the notification is what the pill of that screen shows, also at the very moment its time is up.
+    pub fn toast_in_pill(&self, monitor: isize) -> bool {
+        self.toast.as_ref().is_some_and(|t| self.pill_when(monitor, Instant::now().min(t.until - Duration::from_millis(1))) == Pill::Toast)
     }
     /// What it shows when that moment is over.
     pub fn pill_below(&self, monitor: isize) -> Pill {
-        let now = Instant::now();
+        self.pill_below_when(monitor, Instant::now())
+    }
+    fn pill_below_when(&self, monitor: isize, now: Instant) -> Pill {
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now && self.tells(monitor) && self.cfg.alerts.card == Corner::Off);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if shot.is_some() && shot > toast {
@@ -1787,6 +1795,24 @@ pub mod tests {
         assert!(st.pill(1) == Pill::Idle && st.card(1) == Some(Corner::TopRight));
         st.told_on = Some(2);
         assert_eq!([st.card(1), st.card(2)], [None, Some(Corner::TopRight)]);
+    }
+    #[test]
+    fn a_notification_is_in_the_pill_until_its_time_is_up_unless_something_hides_it() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        assert!(!st.toast_in_pill(1));
+        let note = os::notify::Note { id: 1, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        st.toast = Some(Toast { note, until: Instant::now(), to: To::Sender });
+        assert!(st.toast_in_pill(1) && st.pill(1) != Pill::Toast, "asked when it is about to go");
+        let soon = Instant::now() + Duration::from_secs(60);
+        st.volume_until = Some(soon);
+        assert!(!st.toast_in_pill(1));
+        st.volume_until = None;
+        st.shot = Some(Shot { id: 1, until: soon, away: false });
+        assert!(!st.toast_in_pill(1));
+        (st.shot, st.told_on) = (None, Some(2));
+        assert_eq!([st.toast_in_pill(1), st.toast_in_pill(2)], [false, true]);
+        st.cfg.alerts.card = Corner::TopRight;
+        assert!(!st.toast_in_pill(2));
     }
     pub fn track(app: &str, playing: bool) -> os::media::Track {
         let (title, artist) = ("Northern Lights".into(), "The Quiet Hours".into());
