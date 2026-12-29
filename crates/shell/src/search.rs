@@ -175,7 +175,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         }
     }
     let commands: [(&'static str, char, Act); 18] = [
-        ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
+        ("Settings", g::SETTINGS, Act::Open(What::Settings(st.settings_page))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
         ("Hibernate", g::HIBERNATE, Act::Session(Session::Hibernate)),
@@ -350,6 +350,14 @@ mod tests {
             assert!(found.len() == 1 && results(&st, q)[0].title == name, "{q}");
         }
         assert!(!results(&st, "rkm").iter().any(|h| h.title == "Colours"), "letters here and there are not enough");
+    }
+    #[test]
+    fn our_own_settings_open_where_they_were_left() {
+        let mut st = state();
+        for page in [Page::General, Page::Look] {
+            st.settings_page = page;
+            assert!(results(&st, "settings").iter().any(|h| h.sub == smooth_core::APP && matches!(h.act, Act::Open(What::Settings(p)) if p == page)));
+        }
     }
     #[test]
     fn a_page_is_found_with_windows_in_front() {
