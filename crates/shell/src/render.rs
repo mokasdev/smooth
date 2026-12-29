@@ -568,6 +568,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-letters" => What::Menu(Menu::Letters),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-apps-folder" => {
+            st.cfg.search.folders = true;
             for i in [2, 3, 4] {
                 st.apps[i].folder = "Accessories".into();
                 st.apps[i].folder_path = std::env::temp_dir().to_string_lossy().into_owned();
