@@ -1114,8 +1114,9 @@ impl App {
             }
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
-                if !urls.is_empty() {
-                    jobs::calendars(&self.link, urls);
+                let any = !urls.is_empty();
+                jobs::calendars(&self.link, urls);
+                if any {
                     self.after(Tick::Calendars, 30 * 60_000);
                 }
             }
