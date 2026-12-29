@@ -124,7 +124,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             let listed = !st.apps.iter().any(|a| a.id == *id && a.uninstalls);
-            if st.cfg.search.all_apps && listed && !start.contains(id) {
+            if (st.cfg.search.all_apps || st.cfg.search.most_used) && listed && !start.contains(id) {
                 let (k, hidden) = (id.clone(), st.cfg.search.hidden.contains(id));
                 let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| if hidden { c.search.hidden.retain(|x| *x != k) } else { c.search.hidden.push(k.clone()) }));
                 v.push(if hidden { i(g::APPS, tr("Show again"), act) } else { i(g::HIDE, tr("Hide from Start"), act) });
