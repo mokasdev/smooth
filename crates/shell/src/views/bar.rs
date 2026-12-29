@@ -98,6 +98,9 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     }
     /// Text in the space `like` would take, so that the island does not twitch with every digit.
     fn sized(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color) {
+        self.seated(s, like, size, weight, col, Align::Left);
+    }
+    fn seated(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color, align: Align) {
         if self.down {
             // Smaller, if it has to be, but with the same height.
             let fit = (self.h - 7.0) / self.wide(s, size, weight).max(self.wide(like, size, weight)).max(1.0);
@@ -108,7 +111,7 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
         self.add(w, |ui, r| {
             // Each in the middle of the island, two sizes next to each other could be a pixel apart. What is bigger stands alone.
             let up = if size < 14.0 { sh.baseline(s, size, weight) - sh.baseline("0", 13.0, 400) } else { 0.0 };
-            ui.text(s, r.offset(0.0, -up), size, weight, col)
+            ui.p.text(s, r.offset(0.0, -up), Ui::style(size, weight, col, align))
         });
     }
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
@@ -694,11 +697,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             if let Some(l) = st.keyboard.layout() {
                 chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
-                    // As wide as the widest of them, so that the clock stays where it is.
-                    let sign = st.keyboard.sign.unwrap_or(&l.short);
-                    let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600))).unwrap_or("");
-                    let w = f.wide(sign, 12.5, 600).max(f.wide(widest, 12.5, 600)).ceil() + 1.0;
-                    f.add(w, |ui, r| ui.center(sign, r, 12.5, 600, c.dim));
+                    // As wide as the widest of all it can say, so that the clock stays where it is.
+                    let all = st.keyboard.layouts.iter().flat_map(|l| smooth_core::keyboard::signs(l.id).iter().copied().chain([l.short.as_str()]));
+                    let widest = all.max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
+                    f.seated(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim, Align::Center);
                 });
             }
             let rings = if st.cfg.status.devices { rings(&st.net.devices) } else { vec![] };
@@ -1845,6 +1847,30 @@ mod tests {
         assert_eq!((desk_name(&st, 0), desk_name(&st, 1)), ("Desktop 1".into(), "2 · Work".into()));
     }
 
+    #[test]
+    fn the_sign_of_an_input_method_moves_no_neighbour() {
+        use super::*;
+        use smooth_core::keyboard::Layout;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        let one = |id, short: &str| Layout { id, short: short.into(), ..Default::default() };
+        for (id, short, signs) in [(0x0412_0412, "KO", ["가", "A"]), (0x0411_0411, "I", ["あ", "A"]), (0x0804_0804, "I", ["中", "英"])] {
+            st.keyboard = smooth_platform::keyboard::Now { layouts: vec![one(id, short), one(0x0409_0409, "I")], id, ..Default::default() };
+            for edge in [Edge::Bottom, Edge::Left] {
+                st.cfg.bar.edge = edge;
+                let mut all = [None, Some(signs[0]), Some(signs[1])].map(|sign| {
+                    st.keyboard.sign = sign;
+                    let mut f = Flow::new(None, &sh, &st, ctx, Island::Status);
+                    island(&mut f, &st, ctx, Island::Status);
+                    f.drawn
+                });
+                assert!(all[0] == all[1] && all[1] == all[2], "{short} {edge:?}");
+                let first = all[0].remove(0);
+                assert!(edge == Edge::Bottom || (first.w, first.h) == (H, (12.5f32 * 1.2).ceil()), "{first:?}");
+            }
+        }
+    }
     #[test]
     fn temperatures_follow_the_chosen_units() {
         use super::*;
