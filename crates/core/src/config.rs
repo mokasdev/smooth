@@ -983,6 +983,8 @@ pub struct SearchCfg {
     pub start_at: StartAt,
     pub start_size: StartSize,
     pub pinned: bool,
+    /// A row of the apps with the most screen time.
+    pub most_used: bool,
     pub recent: bool,
     /// Buttons for the user's own folders at the bottom of Start.
     pub places: bool,
@@ -1253,6 +1255,7 @@ impl Default for SearchCfg {
             start_at: StartAt::Pill,
             start_size: StartSize::Normal,
             pinned: true,
+            most_used: false,
             recent: true,
             places: false,
             all_apps: true,
