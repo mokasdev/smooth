@@ -242,8 +242,9 @@ fn external(id: isize, set: Option<f32>) -> Option<f32> {
                 out = Some((now.saturating_sub(lo)) as f32 / (hi - lo) as f32);
                 RANGES.with_borrow_mut(|r| r.insert(id, (lo, hi)));
                 if let Some(x) = set {
-                    SetMonitorBrightness(h, lo + ((hi - lo) as f32 * x).round() as u32);
-                    out = set;
+                    if SetMonitorBrightness(h, lo + ((hi - lo) as f32 * x).round() as u32) != 0 {
+                        out = set;
+                    }
                 }
             }
         }
