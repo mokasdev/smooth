@@ -590,6 +590,23 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// How a process was started: its program and all that was put behind it.
+pub fn command_line(pid: u32) -> Option<String> {
+    const COMMAND_LINE: i32 = 60;
+    windows_core::link!("ntdll.dll" "system" fn NtQueryInformationProcess(process: HANDLE, what: i32, out: *mut u64, len: u32, needed: *mut u32) -> NTSTATUS);
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        // Two lengths in bytes and an address, and then the text. The longest one has 32767 characters.
+        let mut b = vec![0u64; 8200];
+        let mut n = 0;
+        let r = NtQueryInformationProcess(p, COMMAND_LINE, b.as_mut_ptr(), (b.len() * 8) as u32, &mut n);
+        let _ = CloseHandle(p);
+        r.ok().ok()?;
+        let len = (b[0] & 0xFFFF) as usize / 2;
+        let text = std::slice::from_raw_parts(b.as_ptr().add(2).cast::<u16>(), len.min((b.len() - 2) * 4));
+        Some(String::from_utf16_lossy(text))
+    }
+}
 /// When a process has begun, if it is still running.
 pub fn started(pid: u32) -> Option<SystemTime> {
     unsafe {

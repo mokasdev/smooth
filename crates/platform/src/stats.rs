@@ -2,9 +2,9 @@
 use crate::counters::Counters;
 use crate::gpu::Cards;
 pub use crate::gpu::Gpu;
-use crate::util::{process_path, text};
+use crate::util::{command_line, process_path, text};
 use smooth_core::flow::{Count, Flow};
-use smooth_core::stats::{entries, Entry, Sample};
+use smooth_core::stats::{entries, is_shell, runs_script, Entry, Sample};
 pub use smooth_core::stats::{By, Instance, Process};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -76,8 +76,8 @@ pub struct Sampler {
     net_at: Option<Instant>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
-    /// How long each process worked, and its path, for `top()`.
-    per_process: HashMap<Instance, (u64, String)>,
+    /// How long each process worked, its path, and whether it is a shell that runs a script, for `top()`.
+    per_process: HashMap<Instance, (u64, String, bool)>,
     answer: Vec<u64>,
     process_total: u64,
     top_at: Option<Instant>,
@@ -194,10 +194,14 @@ impl Sampler {
         for e in self.processes().into_iter().filter(|e| e.id.pid != 0) {
             let old = self.per_process.remove(&e.id);
             let cpu = old.as_ref().map_or(0.0, |o| e.used.saturating_sub(o.0) as f32 / dt as f32);
-            // The path stays the same. Those of Windows itself keep it to themselves.
-            let exe = old.map(|o| o.1).or_else(|| process_path(e.id.pid)).filter(|p| !p.is_empty()).unwrap_or(e.name);
-            seen.insert(e.id, (e.used, exe.clone()));
-            samples.push(Sample { id: e.id, parent: e.parent, exe, cpu, memory: e.memory });
+            // The path stays the same, and so does the command line. Those of Windows itself keep it to themselves.
+            let (exe, scripted) = old.map(|o| (o.1, o.2)).unwrap_or_else(|| {
+                let exe = process_path(e.id.pid).filter(|p| !p.is_empty()).unwrap_or(e.name);
+                let scripted = is_shell(&exe) && command_line(e.id.pid).is_some_and(|c| runs_script(&exe, &c));
+                (exe, scripted)
+            });
+            seen.insert(e.id, (e.used, exe.clone(), scripted));
+            samples.push(Sample { id: e.id, parent: e.parent, exe, scripted, cpu, memory: e.memory });
         }
         self.per_process = seen;
         self.process_total = total;
@@ -393,6 +397,20 @@ mod tests {
         assert!(all.iter().map(|p| p.cpu).sum::<f32>() < 1.5);
         s.clear_top();
         assert!(s.per_process.is_empty() && s.answer.is_empty() && s.process_total == 0 && s.top_at.is_none());
+    }
+    #[test]
+    fn a_shell_is_known_by_what_it_was_started_for() {
+        use std::process::{Command, Stdio};
+        let shell = crate::util::system(r"WindowsPowerShell\v1.0\powershell.exe");
+        // Both wait for what comes through the pipe, so they are there long enough.
+        let start = |args: &[&str]| Command::new(&shell).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        for (args, scripted) in [(["-NoProfile", "-Command", "$input"].as_slice(), true), (&["-NoProfile", "-NoLogo"], false)] {
+            let mut child = start(args);
+            let line = crate::util::command_line(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(line.map(|l| runs_script(&shell, &l)), Some(scripted), "{args:?}");
+        }
     }
     #[test]
     fn only_the_very_same_process_is_ended() {
