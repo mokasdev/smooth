@@ -576,8 +576,9 @@ impl<'a> Painter<'a> {
             Ok((l, rtl, length))
         }
     }
-    /// The horizontal extent of the text on each displayed row, including mixed-direction runs.
-    pub fn text_rows(&self, s: &str, a: Rect, t: TextStyle) -> Vec<Rect> {
+    /// Where the text stands, in the order it is read: row by row, and on each of them one piece for every change of
+    /// direction, with whether the layout has it from right to left.
+    pub fn text_rows(&self, s: &str, a: Rect, t: TextStyle) -> Vec<(Rect, bool)> {
         let Ok((layout, _, length)) = self.text_layout(s, a, t) else { return vec![] };
         let mut hits = vec![DWRITE_HIT_TEST_METRICS::default(); length as usize];
         let mut count = 0;
@@ -585,23 +586,24 @@ impl<'a> Painter<'a> {
             return vec![];
         }
         hits.truncate(count as usize);
-        hits.sort_by(|a, b| a.top.total_cmp(&b.top));
+        hits.sort_by(|a, b| a.top.total_cmp(&b.top).then(a.textPosition.cmp(&b.textPosition)));
         let a = self.at(a);
-        let mut rows: Vec<Rect> = vec![];
+        let mut rows: Vec<(Rect, bool)> = vec![];
         for hit in hits.into_iter().filter(|h| h.width > 0.0 && h.height > 0.0) {
             let (left, right) = (hit.left.max(0.0), (hit.left + hit.width).min(a.w));
             let row = rect(a.x + left, a.y + hit.top, right - left, hit.height.min(a.h - hit.top));
             if row.w <= 0.0 || row.h <= 0.0 {
                 continue;
             }
-            if let Some(last) = rows.last_mut().filter(|last| last.y == row.y) {
+            let rtl = hit.bidiLevel % 2 == 1;
+            if let Some((last, _)) = rows.last_mut().filter(|(last, r)| last.y == row.y && *r == rtl) {
                 let x = last.x.min(row.x);
                 *last = rect(x, last.y, last.right().max(row.right()) - x, last.h.max(row.h));
             } else {
-                rows.push(row);
+                rows.push((row, rtl));
             }
         }
-        rows.into_iter().map(|r| self.at(r)).collect()
+        rows.into_iter().map(|(r, rtl)| (self.at(r), rtl)).collect()
     }
     /// What somebody has typed or copied: whole, with the digits it has, and from the side where the layout begins. It is laid
     /// out just as `caret_at` and `pieces` see it, so a space at the end counts too.

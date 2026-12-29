@@ -889,6 +889,27 @@ mod tests {
     }
 
     #[test]
+    fn a_lyric_is_swept_the_way_its_words_are_laid_out() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        (st.tab, st.cfg.pill.lyrics) = (Tab::Lyrics, true);
+        st.track = Some(smooth_platform::media::Track { position: 1.5, ..song() });
+        let mut pieces = |words: &str, rtl: bool, wide: f32| {
+            st.rtl = rtl;
+            st.lyrics = Some([Line { at: 1.0, text: words.into() }].into());
+            easel.draw(&st, ctx, (wide, 400.0), body).lyric.unwrap().rows
+        };
+        for rtl in [false, true] {
+            let [(a, ar), (b, br), (c, cr)] = pieces("قطار Blue Train المحطة", rtl, 600.0)[..] else { panic!("three pieces") };
+            assert_eq!([ar, br, cr], [true, false, true]);
+            assert!(if rtl { a.x > b.x && b.x > c.x } else { a.x < b.x && b.x < c.x }, "in the order of the layout");
+            assert!(pieces("The last door closes", rtl, 600.0).iter().all(|p| !p.1));
+            let wrapped = pieces("أضواء المحطة تضيء ببطء والقطار الأخير يمضي بعيدا في الليل الطويل", rtl, 300.0);
+            assert!(wrapped.len() > 1 && wrapped.iter().all(|p| p.1) && wrapped.windows(2).all(|w| w[0].0.y < w[1].0.y));
+        }
+    }
+
+    #[test]
     fn the_song_can_be_scrubbed_across_the_whole_gap_above_the_controls() {
         let easel = Easel::new();
         let mut st = state();

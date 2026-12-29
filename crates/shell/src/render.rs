@@ -904,11 +904,10 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                 }
                 if let (Some(lyric), Some(track)) = (o.lyric, st.music()) {
                     let now = track.now();
-                    let rtl = smooth_compose::reading::starts_rtl(&lyric.text);
                     let width = p.area().w;
                     let local = |r: Rect| if st.rtl { r.mirror(width) } else { r };
                     p.mirror(st.rtl);
-                    for (row, start, end) in lyric.timed_rows() {
+                    for ((row, rtl), start, end) in lyric.timed_rows() {
                         let w = row.w * Lyric::fraction(now, start, end);
                         if w > 0.0 {
                             let x = if rtl { row.right() - w } else { row.x };

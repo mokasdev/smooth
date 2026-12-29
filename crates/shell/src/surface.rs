@@ -6,7 +6,7 @@ use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Reveal, Verse, Wave};
 use smooth_compose::play;
-use smooth_compose::reading::{reads_rtl, starts_rtl};
+use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
@@ -291,9 +291,8 @@ impl Body {
             }
             if let Some(lyric) = self.out.lyric.clone() {
                 let k = cx.scale;
-                let rtl = starts_rtl(&lyric.text);
                 let mut rows = Vec::new();
-                for (r, start, end) in lyric.timed_rows() {
+                for ((r, rtl), start, end) in lyric.timed_rows() {
                     let at = px(r, k);
                     if at.w <= 0.0 || at.h <= 0.0 {
                         continue;
