@@ -11,6 +11,14 @@ those who use Smooth: what they will notice, in plain words.
 - A click on a notification of Discord, and of many other programs made with Electron, leads to the chat it is about. Until
   now it only brought their window to the front.
 
+## Unreleased
+
+### New
+
+- The rings for the batteries of devices also know the VXE Dragonfly R1 and the 8BitDo Ultimate 2, which talk to a receiver of their own. The
+  quick settings list every wireless device with its battery, even one that is asleep or off.
+- The pill can say when the battery of a wireless device is low, and each device has a switch for that. All of it is under Settings → Devices.
+
 ## 0.7.0
 
 Nearly all of this was proposed, sent in or reported by you: 773 pull requests and 563 issues were gone through for it. Most of what is new
