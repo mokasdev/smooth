@@ -604,6 +604,7 @@ impl App {
         a.watch_sources();
         a.refresh_apps();
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
+        os::wallpaper_engine::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -1962,8 +1963,15 @@ impl App {
                 }
             }
             Msg::DesktopChanged => self.wallpaper(),
-            Msg::Wallpapers(v) => {
+            Msg::Wallpapers(v, installed, running, active, recent) => {
                 st.wallpapers = v;
+                st.wall_engine = installed;
+                st.wall_engine_running = running;
+                st.wall_active = active;
+                st.wall_recent = recent;
+                if running {
+                    st.wall_tab = WallTab::Engine;
+                }
                 self.dirty |= topic::WALL;
             }
             Msg::ChosenIcon(id, path) => self.set(move |c| {
@@ -2937,7 +2945,7 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Weather => self.st.forecast = 0,
-            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
+            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -3744,6 +3752,10 @@ impl App {
         }
         if now.bar.zone(Island::Wallpaper).is_some() && was.bar.zone(Island::Wallpaper).is_none() {
             self.wallpaper();
+        }
+        if was.bar.wallpaper_engine != now.bar.wallpaper_engine {
+            self.wallpaper();
+            jobs::wallpapers(&self.link, now.bar.wallpaper_engine);
         }
         self.dirty = topic::ALL;
     }
