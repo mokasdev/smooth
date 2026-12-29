@@ -58,7 +58,7 @@ fn used(st: &State) -> Vec<&smooth_platform::apps::App> {
     }
     let pins = st.start_pins();
     let apps = st.screen.most_used(st.today()).into_iter().filter(|id| !(s.pinned && pins.contains(id) || s.hidden.iter().any(|h| h == id)));
-    apps.filter_map(|id| st.apps.iter().find(|a| a.id == id)).take(cols(st, false)).collect()
+    apps.filter_map(|id| st.apps.iter().find(|a| a.id == id && !a.uninstalls)).take(cols(st, false)).collect()
 }
 /// The same as a list.
 fn rows(st: &State) -> Vec<Row> {
@@ -613,6 +613,8 @@ mod tests {
         // Without the pins above them, these are the only place for a pinned app.
         st.cfg.search.pinned = false;
         assert_eq!(ids(&st), "013456");
+        st.apps[0].uninstalls = true;
+        assert_eq!(ids(&st), "134567");
     }
 
     #[test]
