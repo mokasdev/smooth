@@ -111,6 +111,8 @@ struct Machine {
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
+    /// Those of them that went to the list of what was copied.
+    listed: [bool; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
@@ -132,6 +134,7 @@ impl Default for Machine {
             hidden: false,
             down: [false; 256],
             eaten: [false; 256],
+            listed: [false; 256],
         }
     }
 }
@@ -229,6 +232,7 @@ impl Machine {
             }
         }
         let was = std::mem::replace(&mut self.down[i], down);
+        self.listed[i] &= was;
         let mut out = self.decide(vk, down, was, injected, on, now);
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
@@ -298,14 +302,17 @@ impl Machine {
             }
             _ => {}
         }
-        // An Enter held past the panel's closing must never submit text in the destination.
-        if down && was && self.eaten[vk as usize & 255] && matches!(v, VK_RETURN | VK_ESCAPE | VK_DELETE) {
+        let ctrl = [VK_LCONTROL, VK_RCONTROL, VK_CONTROL].iter().any(|k| self.down[k.0 as usize]);
+        let navigation = matches!(v, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_PRIOR | VK_NEXT);
+        let browsing = on.browsing && !self.win && !self.alt && !self.shift && !on.switching;
+        let i = vk as usize & 255;
+        // An Enter held past the panel's closing must never submit text in the destination, nor may an arrow move the cursor there.
+        if down && was && self.eaten[i] && (self.listed[i] || matches!(v, VK_RETURN | VK_ESCAPE | VK_DELETE)) && !(browsing && navigation && !ctrl) {
             return Verdict { swallow: true, ..Verdict::default() };
         }
-        if down && on.browsing && !self.win && !self.alt && !self.shift && !on.switching {
-            let ctrl = [VK_LCONTROL, VK_RCONTROL, VK_CONTROL].iter().any(|k| self.down[k.0 as usize]);
-            let navigation = matches!(v, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_PRIOR | VK_NEXT);
+        if down && browsing {
             if (!ctrl && (navigation || matches!(v, VK_RETURN | VK_ESCAPE | VK_DELETE | VK_TAB))) || (ctrl && matches!(v, VK_F | VK_RETURN | VK_P | VK_HOME | VK_END | VK_TAB)) {
+                self.listed[i] = true;
                 return Verdict { swallow: true, mask: false, key: (!was || navigation).then_some(Key::ClipKey(vk, ctrl)) };
             }
             // Ordinary input belongs to the original program. Dismiss the overlay
@@ -711,6 +718,27 @@ mod tests {
         let rest = run(&mut m, &ALL, &[(VK_RETURN.0, true), (VK_RETURN.0, false), (VK_RETURN.0, true)]);
         assert!(rest[0].swallow && rest[0].key.is_none() && rest[1].swallow);
         assert!(!rest[2].swallow);
+    }
+    #[test]
+    fn a_key_the_clipboard_list_took_stays_away_from_the_destination_until_it_is_let_go() {
+        let list = On { browsing: true, ..ALL };
+        const CTRL: u16 = VK_LCONTROL.0;
+        for v in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_PRIOR, VK_NEXT, VK_TAB].map(|v| v.0) {
+            let mut m = Machine::default();
+            let keys = run(&mut m, &list, &[(v, true), (v, true)]);
+            assert!(keys.iter().all(|k| k.swallow), "{v:#x}");
+            // It closes meanwhile. The next press is for the program again.
+            let rest = run(&mut m, &ALL, &[(v, true), (v, true), (v, false), (v, true), (v, true), (v, false)]);
+            assert_eq!(rest.iter().map(|k| (k.swallow, k.key)).collect::<Vec<_>>(), [true, true, true, false, false, false].map(|s| (s, None)), "{v:#x}");
+        }
+        // Letting go of Ctrl first must not type the letter, nor close the list.
+        for v in [VK_F, VK_P, VK_HOME, VK_END].map(|v| v.0) {
+            let keys = run(&mut Machine::default(), &list, &[(CTRL, true), (v, true), (CTRL, false), (v, true), (v, false)]);
+            assert_eq!((keys[1].key, keys[3].swallow, keys[3].key, keys[4].swallow), (Some(Key::ClipKey(v, true)), true, None, true), "{v:#x}");
+        }
+        // Holding an arrow goes on through the list.
+        let keys = run(&mut Machine::default(), &list, &[(VK_DOWN.0, true), (VK_DOWN.0, true)]);
+        assert_eq!(keys[1].key, Some(Key::ClipKey(VK_DOWN.0, false)));
     }
 
     #[test]
