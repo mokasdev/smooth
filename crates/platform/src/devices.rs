@@ -1,6 +1,6 @@
 //! Batteries of wireless devices that Windows knows nothing about: their receivers answer when asked.
 //!
-//! Only products in `PRODUCTS`, and the receivers of Logitech, are ever opened, and they are only asked for their state.
+//! Only products in `PRODUCTS` and `SLOW`, and the receivers of Logitech, are ever opened, and they are only asked for their state.
 mod logitech;
 mod makers;
 
@@ -42,6 +42,8 @@ struct Product {
 enum Way {
     /// It is written to and answers.
     Ask(u16),
+    /// The same, but only while nobody types. Its number says little, so it is not listed before it has answered.
+    AskAtRest(u16),
     /// It is never written to, for it tells by itself.
     Listen(u16),
     /// Question and answer lie in one place. Windows lets nobody read from a mouse, but this needs no right to.
@@ -210,6 +212,17 @@ const PRODUCTS: &[Product] = &[
         ask: makers::blackshark,
     },
     Product {
+        id: "atk-yogo-75-pro",
+        name: "ATK YOGO 75 Pro",
+        kind: DeviceKind::Keyboard,
+        receivers: &["vid_373b&pid_11ff"],
+        cables: &[],
+        talks: &[(0xff60, 0x61)],
+        way: Way::Ask(11),
+        every: 1,
+        ask: makers::atk_yogo,
+    },
+    Product {
         id: "hyperx-cloud-alpha",
         name: "HyperX Cloud Alpha Wireless",
         kind: DeviceKind::Headphones,
@@ -222,7 +235,33 @@ const PRODUCTS: &[Product] = &[
     },
 ];
 
-/// A part of something in `PRODUCTS`, for as long as it is plugged in.
+/// These may take many seconds. All others are told before they are asked.
+const SLOW: &[Product] = &[
+    Product {
+        id: "rapoo-mt760",
+        name: "Rapoo MT760",
+        kind: DeviceKind::Mouse,
+        receivers: &["vid_24ae&pid_1870"],
+        cables: &[],
+        talks: &[(0xff00, 2)],
+        way: Way::Listen(7),
+        every: 5,
+        ask: makers::rapoo,
+    },
+    Product {
+        id: "evision-5088",
+        name: smooth_core::devices::evision::NAME,
+        kind: DeviceKind::Keyboard,
+        receivers: &["vid_320f&pid_5088"],
+        cables: &[],
+        talks: &[(0xff1c, 0x92)],
+        way: Way::AskAtRest(10),
+        every: 10,
+        ask: makers::evision,
+    },
+];
+
+/// A part of one of them, for as long as it is plugged in.
 #[derive(Default)]
 struct Part {
     place: String,
@@ -241,48 +280,61 @@ struct Known {
     logitech: logitech::Receivers,
 }
 
-/// Ask everything once that is due. Takes up to a few seconds if something does not answer.
-pub fn read() -> Vec<Reading> {
+/// Ask everything once that is due. What is known comes at once if somebody has to be waited for, and then again.
+pub fn read(tell: impl Fn(Vec<Reading>)) {
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let known = known.get_or_insert_default();
     let paths = interfaces();
     let now = unsafe { GetTickCount64() } as i64 / 1000;
     known.parts.retain(|p, _| paths.contains(p));
-    let mut found = vec![];
-    for p in PRODUCTS {
-        for (which, cable) in p.receivers.iter().map(|w| (w, false)).chain(p.cables.iter().map(|w| (w, true))) {
-            let mut places: Vec<(String, Vec<&String>)> = vec![];
-            for path in paths.iter().filter(|x| x.contains(which)) {
-                // Without a place it is one of a kind.
-                let part = known.parts.entry(path.clone()).or_insert_with(|| Part { place: place(path).unwrap_or_default(), ..Default::default() });
-                match places.iter_mut().find(|(at, _)| *at == part.place) {
-                    Some((_, all)) => all.push(path),
-                    None => places.push((part.place.clone(), vec![path])),
+    let mut found = known.look(PRODUCTS, &paths, Some(now));
+    found.extend(known.logitech.read(&paths, now));
+    found.extend(makers::xbox(&paths));
+    let all = |slow| readings([found.clone(), slow].concat());
+    let first = all(known.look(SLOW, &paths, None));
+    tell(first.clone());
+    let then = all(known.look(SLOW, &paths, Some(now)));
+    if then != first {
+        tell(then);
+    }
+}
+impl Known {
+    /// Those of the products that are here. Without a time none is asked.
+    fn look(&mut self, products: &[Product], paths: &[String], now: Option<i64>) -> Vec<Socket> {
+        let mut found = vec![];
+        for p in products {
+            for (which, cable) in p.receivers.iter().map(|w| (w, false)).chain(p.cables.iter().map(|w| (w, true))) {
+                let mut places: Vec<(String, Vec<&String>)> = vec![];
+                for path in paths.iter().filter(|x| x.contains(which)) {
+                    // Without a place it is one of a kind.
+                    let part = self.parts.entry(path.clone()).or_insert_with(|| Part { place: place(path).unwrap_or_default(), ..Default::default() });
+                    match places.iter_mut().find(|(at, _)| *at == part.place) {
+                        Some((_, all)) => all.push(path),
+                        None => places.push((part.place.clone(), vec![path])),
+                    }
                 }
-            }
-            for (place, parts) in places {
-                known.ask(p, &parts, now);
-                let said = parts.iter().filter_map(|x| known.parts[*x].said.as_ref()).max_by_key(|s| s.answer != Some(Answer::Silent));
-                let said = said.cloned().unwrap_or(Answer::Silent.into());
-                if let Some(answer) = said.answer {
-                    found.push(Socket { model: p.id, name: p.name.into(), kind: p.kind, place: said.own.unwrap_or(place), cable: cable || said.wired, answer });
+                for (place, parts) in places {
+                    if let Some(now) = now {
+                        self.ask(p, &parts, now);
+                    }
+                    let said = parts.iter().filter_map(|x| self.parts[*x].said.as_ref()).max_by_key(|s| s.answer != Some(Answer::Silent));
+                    let said = said.cloned().unwrap_or_else(|| unheard(p));
+                    if let Some(answer) = said.answer {
+                        found.push(Socket { model: p.id, name: p.name.into(), kind: p.kind, place: said.own.unwrap_or(place), cable: cable || said.wired, answer });
+                    }
                 }
             }
         }
+        found
     }
-    found.extend(known.logitech.read(&paths, now));
-    found.extend(makers::xbox(&paths));
-    readings(found)
-}
-impl Known {
     fn ask(&mut self, p: &Product, parts: &[&String], now: i64) {
         // Only one of its parts answers.
         let mut order = parts.to_vec();
         order.sort_by_key(|x| !self.parts[*x].answers());
         for path in order {
             let Some(part) = self.parts.get_mut(path) else { continue };
-            if part.pace.due(now) {
+            if part.pace.due(now) && (!matches!(p.way, Way::AskAtRest(_)) || nobody_types()) {
                 let Some(h) = Hid::open(path, p.talks, p.way) else {
                     // It was the one, and now another program keeps it to itself.
                     if let Some(a) = part.said.as_mut().and_then(|s| s.answer.as_mut()) {
@@ -298,7 +350,9 @@ impl Known {
                     }
                     None => {
                         part.pace.silent(now);
-                        part.said = Some(Said { answer: Some(Answer::Silent), ..part.said.take().unwrap_or_default() });
+                        let said = part.said.get_or_insert_with(|| unheard(p));
+                        // What was not listed does not become so by its silence.
+                        said.answer = said.answer.map(|_| Answer::Silent);
                     }
                 }
             }
@@ -307,6 +361,14 @@ impl Known {
             }
         }
     }
+}
+
+/// What to think of one that has not been heard yet.
+fn unheard(p: &Product) -> Said {
+    Said { answer: (!matches!(p.way, Way::AskAtRest(_))).then_some(Answer::Silent), ..Default::default() }
+}
+fn nobody_types() -> bool {
+    crate::util::idle_seconds() >= 1
 }
 
 /// Where it is plugged in: the same for all parts of a device, and for whatever name it gives itself there.
@@ -403,7 +465,7 @@ impl Hid {
             let ok = HidP_GetCaps(data, &mut c) == HIDP_STATUS_SUCCESS;
             let _ = HidD_FreePreparsedData(data);
             let (rights, long) = match way {
-                Way::Ask(least) => (GENERIC_READ.0 | GENERIC_WRITE.0, c.InputReportByteLength >= least && c.OutputReportByteLength >= least),
+                Way::Ask(least) | Way::AskAtRest(least) => (GENERIC_READ.0 | GENERIC_WRITE.0, c.InputReportByteLength >= least && c.OutputReportByteLength >= least),
                 Way::Listen(least) => (GENERIC_READ.0, c.InputReportByteLength >= least),
                 Way::Feature(len) => (0, c.FeatureReportByteLength == len),
             };
@@ -460,6 +522,10 @@ impl Hid {
         let mut r = vec![0; self.feature];
         *r.first_mut()? = id;
         unsafe { HidD_GetFeature(*self.file, r.as_mut_ptr() as _, r.len() as u32) }.then_some(r)
+    }
+    fn name(&self) -> Option<String> {
+        let mut b = [0u16; 126];
+        unsafe { HidD_GetProductString(*self.file, b.as_mut_ptr() as _, size_of_val(&b) as u32) }.then(|| text(&b))
     }
     fn serial(&self) -> Option<String> {
         let mut b = [0u16; 126];

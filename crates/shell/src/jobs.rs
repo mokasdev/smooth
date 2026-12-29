@@ -366,7 +366,7 @@ pub fn apps(link: &Link, folders: bool) {
 /// Ask the wireless devices with a receiver of their own about their batteries.
 pub fn receivers(link: &Link) {
     let link = link.clone();
-    thread("receivers", move || link.send(Msg::Receivers(os::devices::read())));
+    thread("receivers", move || os::devices::read(|all| link.send(Msg::Receivers(all))));
 }
 pub fn drives(link: &Link) {
     let link = link.clone();

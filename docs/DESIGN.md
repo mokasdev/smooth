@@ -225,6 +225,11 @@ that every device with HID++ 2.0 understands, once in five minutes. Controllers 
 through XInput, which knows four steps, and only while the path of an input device has the mark of such a controller. One on Bluetooth is known to
 both Windows and XInput, and nothing says which is which, so for each of them one of XInput is left out.
 
+Those in `SLOW` may take many seconds and come last, after the others were told. The Rapoo MT760 sends its level every three seconds while it
+moves; it is listened to for four, and a level counts for five minutes. The Evision receiver is only asked while nobody types, for a request
+between two keys can make a key repeat, and not listed before it has answered: many keyboards have its number. These and the ATK YOGO 75 Pro
+follow [BatteryHub v2.9](https://github.com/ferloom/Wireless-Device-Battery-Monitor/tree/v2.9) by ferloom and contributors (GPL-3.0-or-later).
+
 A new device is a line in `PRODUCTS`, a function that asks, and a test of its frames. Never write to one that is not exactly known. Try it with
 `cargo run -p smooth-platform --example probe -- receivers`.
 

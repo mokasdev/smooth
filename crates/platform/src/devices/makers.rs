@@ -1,6 +1,6 @@
 //! How the devices of `PRODUCTS` are asked, by maker, and the controllers that Windows has a driver for.
 use super::*;
-use smooth_core::devices::{blackshark, hyperx, keychron, pads, razer, XINPUT};
+use smooth_core::devices::{atk, blackshark, evision, hyperx, keychron, pads, rapoo, razer, XINPUT};
 use std::thread::sleep;
 use windows::Win32::UI::Input::XboxController::*;
 
@@ -66,6 +66,27 @@ pub fn hyperx_alpha(h: &Hid) -> Option<Said> {
     }
     let level = ask(hyperx::LEVEL)?;
     Some(hyperx::battery(level, ask(hyperx::CHARGING) == Some(1)).unwrap_or(Answer::Silent).into())
+}
+
+pub fn atk_yogo(h: &Hid) -> Option<Said> {
+    h.tell(atk::BEGIN, Instant::now() + Duration::from_millis(400))?;
+    sleep(Duration::from_millis(50));
+    h.ask_for(1500, atk::BATTERY, atk::battery).map(Said::from)
+}
+
+/// Whoever moves the mouse now is heard. Nothing is asked, so a mouse at rest may be listened for again at once.
+pub fn rapoo(h: &Hid) -> Option<Said> {
+    let end = Instant::now() + Duration::from_secs(4);
+    let heard = std::iter::from_fn(|| h.next(end)).find_map(|r| rapoo::battery(&r));
+    Some(heard.unwrap_or(Answer::Silent).into())
+}
+
+pub fn evision(h: &Hid) -> Option<Said> {
+    if !h.name().is_some_and(|n| n.trim().eq_ignore_ascii_case(evision::NAME)) {
+        return Some(Said::default());
+    }
+    let answer = evision::ASK.iter().find_map(|(q, ms)| nobody_types().then(|| h.ask_for(*ms, q, |r| evision::battery(q, r)))?);
+    answer.map(Said::from)
 }
 
 /// Whatever the Xbox driver knows. It has four places, and looking at empty ones costs Windows a search for controllers, so it is
