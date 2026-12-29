@@ -533,9 +533,12 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
 /// work at all, which some programs do not survive.
 const TASKS: PCWSTR = w!("TaskbandHWND");
 /// Where the one of Explorer is noted on its taskbar while ours takes its place.
-const REAL: PCWSTR = w!("Smooth.Tasks");
+const REAL: PCWSTR = w!("Mokabar.Tasks");
 /// The class of ours, and the window itself.
-const OURS: &str = "SmoothTasks";
+const OURS: &str = "MokabarTasks";
+/// The same two of the original.
+const REAL_ORIGINAL: PCWSTR = w!("Smooth.Tasks");
+const ORIGINAL: &str = "SmoothTasks";
 static LIST: AtomicIsize = AtomicIsize::new(0);
 /// `ITaskbarList3::SetOverlayIcon`: a window and its icon. Like the icons themselves, not documented.
 const OVERLAY: u32 = WM_USER + 79;
@@ -544,13 +547,13 @@ const DONE: u32 = WM_USER + 64;
 const PACE: u32 = WM_USER + 65;
 const WHOLE: isize = 65534;
 
-/// A list of tasks that is there and not ours, nor that of a copy before.
+/// A list of tasks that is there and not ours, nor that of a copy before, nor that of the original.
 unsafe fn foreign(h: HANDLE) -> Option<HWND> {
     let h = HWND(h.0);
-    (unsafe { IsWindow(Some(h)) }.as_bool() && crate::wins::class(h) != OURS).then_some(h)
+    (unsafe { IsWindow(Some(h)) }.as_bool() && ![OURS, ORIGINAL].contains(&crate::wins::class(h).as_str())).then_some(h)
 }
-unsafe fn noted(bar: HWND) -> Option<HWND> {
-    unsafe { foreign(GetPropW(bar, REAL)) }
+unsafe fn noted(bar: HWND, note: PCWSTR) -> Option<HWND> {
+    unsafe { foreign(GetPropW(bar, note)) }
 }
 /// Explorer's own list of tasks. It has a new one whenever it starts again.
 fn real_tasks() -> Option<HWND> {
@@ -561,7 +564,7 @@ fn real_tasks() -> Option<HWND> {
             return Some(known);
         }
         let bar = explorer()?;
-        let real = noted(bar).or_else(|| foreign(GetPropW(bar, TASKS)))?;
+        let real = noted(bar, REAL).or_else(|| foreign(GetPropW(bar, TASKS)))?;
         KNOWN.set(id(real));
         Some(real)
     }
@@ -578,19 +581,26 @@ unsafe fn stand_in(ours: isize) {
         if let Some(real) = foreign(now) {
             let _ = SetPropW(bar, REAL, Some(HANDLE(real.0)));
         }
-        if noted(bar).is_some() {
+        if noted(bar, REAL).is_some() {
             let _ = SetPropW(bar, TASKS, Some(HANDLE(ours as _)));
         }
     }
 }
 /// Give Explorer its own list of tasks back. Safe to call at any time, from any process.
 pub fn return_tasks() {
+    return_noted(REAL);
+}
+/// The same for what the original left behind. Only while it does not run.
+pub(crate) fn return_tasks_of_original() {
+    return_noted(REAL_ORIGINAL);
+}
+fn return_noted(note: PCWSTR) {
     unsafe {
         let Some(bar) = explorer() else { return };
-        if let Some(real) = noted(bar).filter(|_| foreign(GetPropW(bar, TASKS)).is_none()) {
+        if let Some(real) = noted(bar, note).filter(|_| foreign(GetPropW(bar, TASKS)).is_none()) {
             let _ = SetPropW(bar, TASKS, Some(HANDLE(real.0)));
         }
-        let _ = RemovePropW(bar, REAL);
+        let _ = RemovePropW(bar, note);
     }
 }
 

@@ -3,14 +3,14 @@
 use crate::win::{call, Call};
 use smooth_core::i18n::{pair, tr};
 use smooth_core::store::write_atomic;
-use smooth_core::APP;
-use smooth_platform::{apps, taskbar, util};
+use smooth_core::{APP, EXE};
+use smooth_platform::{apps, original, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use windows::core::{w, Error, HSTRING};
+use windows::core::{Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -22,7 +22,7 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
+const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mokabar";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -108,10 +108,10 @@ fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
 fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Smooth")
+    folder("LOCALAPPDATA", r"Programs\Mokabar")
 }
 fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
+    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Mokabar.lnk")
 }
 
 /// Ask the running copy to leave, and wait until its file is free.
@@ -128,7 +128,7 @@ fn stop(file: &Path) -> Done {
 
 /// Whether this is the installed copy, and not one that runs from where it was downloaded to.
 pub fn installed() -> bool {
-    exe() == home().join("smooth.exe")
+    exe() == home().join(EXE)
 }
 /// Install from inside the running program. A second process does it, as this one has to leave for the installed copy.
 pub fn begin() -> Done {
@@ -138,7 +138,7 @@ pub fn begin() -> Done {
 pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smooth.exe"));
+    let (from, to) = (exe(), home().join(EXE));
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
@@ -150,7 +150,7 @@ pub fn install() -> Done {
     for (k, v) in [
         ("DisplayName", APP),
         ("DisplayVersion", env!("CARGO_PKG_VERSION")),
-        ("Publisher", env!("CARGO_PKG_AUTHORS")),
+        ("Publisher", "Mokabar contributors"),
         ("DisplayIcon", &path),
         ("InstallLocation", &home().to_string_lossy()),
         ("UninstallString", &format!("\"{path}\" --uninstall")),
@@ -175,7 +175,7 @@ pub fn install() -> Done {
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
+    let to = home().join(EXE);
     if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
@@ -190,13 +190,14 @@ pub fn uninstall() -> Done {
     if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
+    let to = home().join(EXE);
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     if claude_undo().is_ok() {
         // Both were only there to give the status line back.
-        for f in [earlier_line(), before_us(&claude_settings())] {
+        let data = util::data_dir();
+        for f in [earlier_line(&data), under_original(&data), before_us(&claude_settings())] {
             let _ = std::fs::remove_file(f);
         }
     }
@@ -225,18 +226,30 @@ pub fn uninstall() -> Done {
 }
 
 pub fn failed(e: &Error) {
+    show(&e.message(), MB_ICONERROR);
+}
+/// Something the user has to know where there is no pill to say it.
+pub fn tell(text: &str) {
+    show(text, MB_ICONINFORMATION | MB_SETFOREGROUND);
+}
+fn show(text: &str, how: MESSAGEBOX_STYLE) {
     if std::env::var_os("SMOOTH_TEST").is_some() {
-        return eprintln!("{e}");
+        return eprintln!("{text}");
     }
     unsafe {
-        MessageBoxW(None, &HSTRING::from(e.message()), w!("Smooth"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), MB_OK | how);
     }
 }
 
 // Claude Code tells its status line command how much of the limits is used. Being that command
 // is the documented way to know, and needs no access to the user's account.
 
-const FLAG: &str = "--claude-statusline";
+/// Not the one of the original. So each of the two takes the line of the other for one the user had before, which keeps working
+/// and comes back in the end.
+pub const FLAG: &str = "--mokabar-statusline";
+const FLAG_ORIGINAL: &str = "--claude-statusline";
+/// Set for the line that was there before: if the original was connected after us, it would run us again, and we it.
+const AGAIN: &str = "MOKABAR_STATUSLINE";
 
 fn claude_settings() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
@@ -247,17 +260,42 @@ fn claude_account() -> String {
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|d| *d != usual);
     dir.map_or(String::new(), |d| smooth_core::usage::claude_account(&d.to_string_lossy()))
 }
-/// How the settings of Claude Code were before Smooth first changed them.
+/// How the settings of Claude Code were before Mokabar first changed them.
 fn before_us(settings: &Path) -> PathBuf {
-    settings.with_extension("json.before-smooth")
+    settings.with_extension("json.before-mokabar")
 }
-/// The status line the user had before, which keeps working.
-fn earlier_line() -> PathBuf {
-    util::data_dir().join("claude-line.txt")
+/// The status line the user had before, which keeps working. Not with the name the original has for it: with `SMOOTH_HOME` both
+/// can have the same folder, and the original would run itself without end.
+fn earlier_line(data: &Path) -> PathBuf {
+    data.join("claude-line-mokabar.txt")
 }
-fn read_settings() -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    let p = claude_settings();
-    match std::fs::read_to_string(&p) {
+/// The same of the original, only to be read.
+fn line_under(original: &Path) -> PathBuf {
+    original.join("claude-line.txt")
+}
+/// If that was the one of the original: what the user had before that one. The original may be removed one day, and forgets it then.
+fn under_original(data: &Path) -> PathBuf {
+    data.join("claude-line-before.txt")
+}
+fn text(p: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        t => t.map(Some).map_err(|e| e.to_string()),
+    }
+}
+/// Whether to go past the original to what was there before it: it is gone, or it is the one that runs us.
+fn past_original(line: &str, again: bool) -> bool {
+    line.contains(FLAG_ORIGINAL) && (again || copy(line, FLAG_ORIGINAL).is_some_and(|p| !p.is_file()))
+}
+/// The status line to go back to, or to run.
+fn earlier(data: &Path, again: bool) -> Result<Option<String>, String> {
+    match text(&earlier_line(data))? {
+        Some(l) if past_original(&l, again) => text(&under_original(data)),
+        l => Ok(l.filter(|_| !again)),
+    }
+}
+fn read_settings(p: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match std::fs::read_to_string(p) {
         Ok(t) if t.trim().is_empty() => Ok(Default::default()),
         Ok(t) => match serde_json::from_str(t.trim_start_matches('\u{feff}')) {
             Ok(serde_json::Value::Object(m)) => Ok(m),
@@ -268,40 +306,53 @@ fn read_settings() -> Result<serde_json::Map<String, serde_json::Value>, String>
         Err(e) => Err(e.to_string()),
     }
 }
-fn write_settings(m: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+fn write_settings(p: &Path, m: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(&serde_json::Value::Object(m)).map_err(|e| e.to_string())?;
-    write_atomic(&claude_settings(), (text + "\n").as_bytes()).map_err(|e| e.to_string())
+    write_atomic(p, (text + "\n").as_bytes()).map_err(|e| e.to_string())
 }
 fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
     m.get("statusLine")?.get("command")?.as_str()
 }
-/// Connected, and to a copy of Smooth that is still there: whoever moves or deletes it can connect again.
+/// Connected, and to a copy of Mokabar that is still there: whoever moves or deletes it can connect again.
 pub fn claude_ready() -> bool {
-    read_settings().is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l).is_none_or(|p| p.is_file())))
+    read_settings(&claude_settings()).is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l, FLAG).is_none_or(|p| p.is_file())))
 }
-/// Which copy of Smooth a status line runs. `None` if that is not plain to see: whoever has put a command of their own around it knows better.
-fn copy(line: &str) -> Option<&Path> {
-    let before = line.split_once(FLAG)?.0.trim();
+/// Which program a status line runs with this flag. `None` if that is not plain to see: whoever has put a command of their own around it knows better.
+fn copy<'a>(line: &'a str, flag: &str) -> Option<&'a Path> {
+    let before = line.split_once(flag)?.0.trim();
     let p = before.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(before);
     (Path::new(p).is_absolute() && !p.contains('"') && p.matches(':').count() == 1).then_some(Path::new(p))
 }
 /// Called only when the user asks for it.
 pub fn claude_setup() -> Result<(), String> {
-    let mut m = read_settings()?;
-    let p = claude_settings();
+    connect(&claude_settings(), &util::data_dir(), &original::data_dir())
+}
+fn connect(p: &Path, data: &Path, original: &Path) -> Result<(), String> {
+    let mut m = read_settings(p)?;
     if !p.parent().is_some_and(|d| d.is_dir()) {
         return Err(tr("Claude Code was not found on this computer").into());
     }
     match line_of(&m) {
         Some(c) if c.contains(FLAG) => {}
-        Some(c) => write_atomic(&earlier_line(), c.as_bytes()).map_err(|e| e.to_string())?,
+        Some(c) => {
+            let under = if c.contains(FLAG_ORIGINAL) { text(&line_under(original))? } else { None };
+            match under {
+                // It was connected after us once. What was under it is known already.
+                Some(l) if l.contains(FLAG) => {}
+                Some(l) => write_atomic(&under_original(data), l.as_bytes()).map_err(|e| e.to_string())?,
+                None => drop(std::fs::remove_file(under_original(data))),
+            }
+            write_atomic(&earlier_line(data), c.as_bytes()).map_err(|e| e.to_string())?;
+        }
         None => {
-            let _ = std::fs::remove_file(earlier_line());
+            for f in [earlier_line(data), under_original(data)] {
+                let _ = std::fs::remove_file(f);
+            }
         }
     }
-    let copy = before_us(&p);
+    let copy = before_us(p);
     if p.exists() && !copy.exists() {
-        std::fs::copy(&p, &copy).map_err(|e| e.to_string())?;
+        std::fs::copy(p, &copy).map_err(|e| e.to_string())?;
     }
     // Runs in whatever shell Claude Code uses: forward slashes work in all of them.
     let path = util::short_path(&exe()).replace('\\', "/");
@@ -310,24 +361,28 @@ pub fn claude_setup() -> Result<(), String> {
     line.insert("type".into(), "command".into());
     line.insert("command".into(), format!("{path} {FLAG}").into());
     m.insert("statusLine".into(), line.into());
-    write_settings(m)
+    write_settings(p, m)
 }
 /// Give the user their own status line back, and forget what Claude Code told.
 pub fn claude_undo() -> Result<(), String> {
-    for (_, f) in smooth_core::store::claude_files(&util::data_dir()) {
+    let data = util::data_dir();
+    for (_, f) in smooth_core::store::claude_files(&data) {
         let _ = std::fs::remove_file(f);
     }
-    let mut m = read_settings()?;
+    disconnect(&claude_settings(), &data)
+}
+fn disconnect(p: &Path, data: &Path) -> Result<(), String> {
+    let mut m = read_settings(p)?;
     if !line_of(&m).is_some_and(|c| c.contains(FLAG)) {
         return Ok(());
     }
-    match std::fs::read_to_string(earlier_line()) {
-        Ok(c) => m["statusLine"]["command"] = c.into(),
-        Err(_) => {
+    match earlier(data, false)? {
+        Some(c) => m["statusLine"]["command"] = c.into(),
+        None => {
             m.shift_remove("statusLine");
         }
     }
-    write_settings(m)
+    write_settings(p, m)
 }
 
 /// Windows would look in its own folder first and find the `bash` of its Linux subsystem there.
@@ -351,11 +406,20 @@ pub fn claude_line() {
     if let Some(note) = smooth_core::usage::claude_note(&std::fs::read_to_string(&file).unwrap_or_default(), &json) {
         let _ = write_atomic(&file, note.as_bytes());
     }
-    if let Ok(line) = std::fs::read_to_string(earlier_line()) {
-        let bash = (std::env::var_os("MSYSTEM").is_some() || std::env::var_os("SHELL").is_some()).then(git_bash).flatten();
-        let args = if bash.is_some() { &["-c"][..] } else { &["-NoProfile", "-Command"][..] };
-        let mut c = Command::new(bash.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe").into()));
-        c.args(args).arg(line).stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
+    if let Ok(Some(line)) = earlier(&util::data_dir(), std::env::var_os(AGAIN).is_some()) {
+        let mut c = if let Some(exe) = copy(&line, FLAG_ORIGINAL).filter(|_| line.trim_end().ends_with(FLAG_ORIGINAL)) {
+            // Without a shell: PowerShell does not wait for a program that is not one of the console.
+            let mut c = Command::new(exe);
+            c.arg(FLAG_ORIGINAL);
+            c
+        } else {
+            let bash = (std::env::var_os("MSYSTEM").is_some() || std::env::var_os("SHELL").is_some()).then(git_bash).flatten();
+            let args = if bash.is_some() { &["-c"][..] } else { &["-NoProfile", "-Command"][..] };
+            let mut c = Command::new(bash.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe").into()));
+            c.args(args).arg(line);
+            c
+        };
+        c.env(AGAIN, "1").stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
         if let Ok(mut p) = c.spawn() {
             if let Some(mut i) = p.stdin.take() {
                 let _ = i.write_all(json.as_bytes());
@@ -376,8 +440,7 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::{copy, starts};
-    use std::path::Path;
+    use super::*;
 
     #[test]
     fn notices_that_the_copy_to_start_is_gone() {
@@ -387,8 +450,62 @@ mod tests {
             assert!(!starts(&gone), "{gone}");
         }
     }
+    /// The user's own line, the one of the original over it, and ours over both.
+    #[test]
+    fn the_line_of_the_original_and_of_the_user_come_back() {
+        let dir = std::env::temp_dir().join(format!("mokabar-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (p, data, theirs) = (dir.join("settings.json"), dir.join("Mokabar"), dir.join("Smooth"));
+        let line = || line_of(&read_settings(&p).unwrap()).map(String::from);
+        let write = |f: &Path, t: &str| write_atomic(f, t.as_bytes()).unwrap();
+        let smooth = std::env::current_exe().unwrap().display().to_string();
+        let theirs_line = format!("\"{smooth}\" {FLAG_ORIGINAL}");
+        let settings = |command: &str| serde_json::json!({"model": "x", "statusLine": {"type": "command", "command": command, "padding": 1}, "z": [1]}).to_string();
+        write(&line_under(&theirs), "my own");
+        write(&p, &settings(&theirs_line));
+        let before: serde_json::Value = serde_json::from_str(&settings(&theirs_line)).unwrap();
+        let now = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&p).unwrap()).unwrap();
+
+        // Twice is the same as once.
+        for _ in 0..2 {
+            connect(&p, &data, &theirs).unwrap();
+            assert!(line().unwrap().ends_with(FLAG) && !line().unwrap().contains(FLAG_ORIGINAL));
+        }
+        assert_eq!(earlier(&data, false).unwrap().as_ref(), Some(&theirs_line), "it still hears everything");
+        assert_eq!(earlier(&data, true).unwrap().as_deref(), Some("my own"), "and not in circles");
+        assert_eq!(text(&line_under(&theirs)).unwrap().as_deref(), Some("my own"));
+        disconnect(&p, &data).unwrap();
+        assert_eq!(now(), before);
+
+        // The original is connected again while we are, and then we are.
+        connect(&p, &data, &theirs).unwrap();
+        write(&line_under(&theirs), &line().unwrap());
+        write(&p, &settings(&theirs_line));
+        disconnect(&p, &data).unwrap();
+        assert_eq!(now(), before, "not ours to take away");
+        connect(&p, &data, &theirs).unwrap();
+        assert_eq!(earlier(&data, true).unwrap().as_deref(), Some("my own"));
+
+        // The original is removed, and what it knew with it.
+        write(&earlier_line(&data), &format!("C:/Nowhere/smooth.exe {FLAG_ORIGINAL}"));
+        std::fs::remove_dir_all(&theirs).unwrap();
+        disconnect(&p, &data).unwrap();
+        assert_eq!(line().as_deref(), Some("my own"));
+
+        // A line of the user alone, and none at all.
+        connect(&p, &data, &theirs).unwrap();
+        assert_eq!((earlier(&data, false).unwrap().as_deref(), under_original(&data).exists()), (Some("my own"), false));
+        disconnect(&p, &data).unwrap();
+        assert_eq!(line().as_deref(), Some("my own"));
+        write(&p, "{\"model\": \"x\"}");
+        connect(&p, &data, &theirs).unwrap();
+        disconnect(&p, &data).unwrap();
+        assert_eq!(now(), serde_json::json!({"model": "x"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn knows_which_copy_a_status_line_runs() {
+        let copy = |line| copy(line, FLAG_ORIGINAL);
         assert_eq!(copy("C:/Apps/smooth.exe --claude-statusline"), Some(Path::new("C:/Apps/smooth.exe")));
         assert_eq!(copy("\"C:/My Apps/smooth.exe\" --claude-statusline"), Some(Path::new("C:/My Apps/smooth.exe")));
         for own in [

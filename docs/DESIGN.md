@@ -12,6 +12,21 @@ This is the map: what the parts are, which rules hold them together, and the rea
 4. **What can be decided without Windows is decided in `core`** and has tests.
 5. **No guest code in other programs.** No injection, no hooks inside other processes, no changed system files.
 
+## Mokabar and Smooth
+
+Mokabar is a fork, and most of what is changed in the original is meant to be merged. So this text, the names of the crates, the `SMOOTH_…`
+variables, the texts of the interface and the files of the languages stay as they are there. Where it says Smooth, `smooth.exe`,
+`%LOCALAPPDATA%\Smooth`, `Smooth x.y.z` or `SmoothTasks` below, it is Mokabar, `mokabar.exe`, `%LOCALAPPDATA%\Mokabar`, `Mokabar x.y.z` and
+`MokabarTasks` here. What is different:
+
+- `i18n::tr` and `plural` put our name in the place of the one of the original, in the translated text as well as in an English one without
+  translation. So a text must not begin with “Smooth” as an ordinary word.
+- At the first start, `core/origin.rs` copies what the user keeps from the folder of the original. `from-smooth.json` in our folder names what is
+  still missing; as long as it is there, the next start goes on. Pictures in the list of copied things then point to our folder.
+- `platform/original.rs` knows whether the original runs. A start that would take the taskbar says so and ends. `taskbar::restore` also undoes
+  what the original left behind when it was killed together with its guard, and never touches it while it runs.
+- The status line of Claude Code has a flag of its own, so the line of the original counts as one the user had before.
+
 ## Crates
 
 ```

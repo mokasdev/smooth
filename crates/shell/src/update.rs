@@ -146,7 +146,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
         smooth_platform::wins::end(pid);
     }
     let me = exe();
-    // smooth.old.exe → smooth.exe
+    // mokabar.old.exe → mokabar.exe
     let exe = me.with_extension("").with_extension("exe");
     if exe == me {
         return;
@@ -179,8 +179,8 @@ mod tests {
     use super::*;
     #[test]
     fn names_of_the_files() {
-        let exe = Path::new(r"C:\Some.folder\smooth.exe");
-        assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
+        let exe = Path::new(r"C:\Some.folder\mokabar.exe");
+        assert_eq!(new(exe), Path::new(r"C:\Some.folder\mokabar.new.exe"));
         assert_eq!(old(exe).with_extension("").with_extension("exe"), exe);
     }
     /// Two updates in a row: the second one waits for the watch of the first to end.
@@ -205,7 +205,7 @@ mod tests {
     fn a_wrong_file_changes_nothing() {
         let dir = std::env::temp_dir().join(format!("smooth-update-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("smooth.exe");
+        let exe = dir.join(smooth_core::EXE);
         std::fs::write(&exe, "the old one").unwrap();
         let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), size: 0, sum: String::new(), page: String::new() };
         assert!(replace(&exe, b"not a program", &r, false).is_err());

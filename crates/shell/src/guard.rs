@@ -1,6 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
-use smooth_platform::{taskbar, util};
+use smooth_platform::{original, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -103,10 +103,10 @@ pub fn data_id() -> u64 {
 }
 /// Each data folder has its own instance.
 fn name() -> HSTRING {
-    HSTRING::from(format!("Local\\SmoothShell-{:016x}", data_id()))
+    original::mark("MokabarShell", &util::data_dir())
 }
-fn running() -> bool {
-    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }
+pub fn running() -> bool {
+    original::held(&name())
 }
 /// `true` when this is the only instance using this data folder.
 pub fn alone() -> bool {
