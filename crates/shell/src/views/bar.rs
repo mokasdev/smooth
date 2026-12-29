@@ -267,6 +267,13 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
     }
 }
 
+/// What a click on the volume in the pill does.
+fn mute(st: &State) -> (String, Act) {
+    match &st.louder {
+        Some(l) => (format!("{} {}", if l.muted { tr("Unmute") } else { tr("Mute") }, st.app_name(&l.app)), Act::MuteApp(l.exe.clone(), !l.muted)),
+        None => (if st.sound.muted { tr("Unmute") } else { tr("Mute") }.into(), Act::Mute),
+    }
+}
 /// Islands that are one big button: what they are called and what they open.
 fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
@@ -285,10 +292,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
                 Pill::Code => Some((pair(tr("Copy"), &st.code.as_ref()?.digits), Act::CopyCode)),
                 Pill::Media => Some((st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(if st.cfg.pill.player { What::Player } else { What::Home }))),
                 Pill::Volume if !down => None,
-                Pill::Volume => Some(match &st.louder {
-                    Some(l) => (format!("{} {}", if l.muted { tr("Unmute") } else { tr("Mute") }, st.app_name(&l.app)), Act::MuteApp(l.exe.clone(), !l.muted)),
-                    None => (if st.sound.muted { tr("Unmute") } else { tr("Mute") }.into(), Act::Mute),
-                }),
+                Pill::Volume => Some(mute(st)),
                 Pill::Light => None,
                 _ => Some((tr("Home").to_string(), Act::Toggle(What::Home))),
             }
@@ -1315,7 +1319,15 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     if small && !(st.cfg.pill.at_rest == AtRest::Nothing && st.pill_below(ctx.monitor) == Pill::Idle) {
         let side = (wide - PILL_H).max(0.0) / 2.0;
         f.gap(side);
-        brief(f, st, now);
+        let from = f.x;
+        brief(f, st, now.clone());
+        let ring = f.since(from, 0.0);
+        if let Some(ui) = f.ui.as_mut().filter(|_| now == Pill::Volume) {
+            let (label, act) = mute(st);
+            let s = ui.spot(ring, &label, PILL_H / 2.0, act);
+            s.role = Role::Toggle(st.louder.as_ref().map_or(st.sound.muted, |l| l.muted));
+            s.tip = Some(label);
+        }
         f.gap(side);
     } else {
         says(f, st, ctx, now, wide);
@@ -2176,5 +2188,13 @@ mod tests {
         st.cfg.bar.edge = Edge::Left;
         st.no_place.set(Some(ctx.monitor));
         assert!(matches!(whole(&st, Island::Pill, ctx.monitor), Some((_, Act::Mute))));
+
+        // The ring of a small pill mutes too.
+        st.cfg.bar.edge = Edge::Bottom;
+        st.cfg.pill.at_rest = AtRest::Dot;
+        let sz = size(&st, &sh, ctx, Island::Pill);
+        let out = easel.draw(&st, ctx, sz, |ui| draw(ui, Island::Pill));
+        assert_eq!(out.spots.len(), 1);
+        assert!(matches!(out.spots[0].act, Act::Mute) && out.spots[0].role == Role::Toggle(false));
     }
 }

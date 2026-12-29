@@ -673,11 +673,11 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::MuteMicrophones(on));
             }
             Act::MuteApp(exe, on) => {
-                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
+                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe.eq_ignore_ascii_case(&exe)) {
                     s.muted = on;
                 }
                 if let Some(l) = &mut self.st.louder {
-                    if l.exe == exe {
+                    if l.exe.eq_ignore_ascii_case(&exe) {
                         l.muted = on;
                     }
                 }

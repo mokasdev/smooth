@@ -1203,7 +1203,7 @@ impl App {
             if steps != 0 {
                 self.turned -= steps * 60;
                 if pill_now == Some(Pill::Light) {
-                    self.brightness_step(self.screens[n].m.id, steps);
+                    self.brightness_step(None, steps);
                 } else if let Some(l) = self.st.louder.clone() {
                     self.slide_to(&Slide::App(l.exe), (l.volume + steps as f32 / 100.0).clamp(0.0, 1.0));
                 } else {
@@ -1233,7 +1233,7 @@ impl App {
             if steps != 0 {
                 self.turned -= steps * 60;
                 if shift_light {
-                    self.brightness_step(self.screens[n].m.id, steps);
+                    self.brightness_step(Some(self.screens[n].m.id), steps);
                 } else {
                     self.volume(steps);
                 }
@@ -1337,7 +1337,8 @@ impl App {
         self.st.light = Some(Light { level: percent as f32 / 100.0, monitor: None, until: Instant::now() + LEVEL });
         self.dirty |= topic::PILL;
     }
-    pub fn brightness_step(&mut self, monitor: isize, steps: i32) {
+    /// Brighter or darker: that screen, or else whichever the pill shows.
+    pub fn brightness_step(&mut self, monitor: Option<isize>, steps: i32) {
         let Some((now, target)) = light_target(&self.st, monitor) else { return };
         let next = (now + steps as f32 / 100.0).clamp(0.0, 1.0);
         self.st.hush();
@@ -2532,11 +2533,20 @@ impl App {
     }
 }
 
-/// Choose the brightness level and screen target for stepping with the mouse wheel.
-fn light_target(st: &State, monitor: isize) -> Option<(f32, Option<isize>)> {
-    if let Some(l) = st.light.filter(|l| l.until > Instant::now()) {
-        Some((l.level, l.monitor))
-    } else if let Some(s) = st.screens.iter().find(|s| s.monitor == monitor).or_else(|| st.screens.first().filter(|_| st.cfg.quick.all_screens)) {
+/// Choose the brightness level and screen target for stepping with the mouse wheel. `over`: the screen that is meant,
+/// or else whichever the pill shows.
+fn light_target(st: &State, over: Option<isize>) -> Option<(f32, Option<isize>)> {
+    let shown = st.light.filter(|l| l.until > Instant::now()).map(|l| (l.level, l.monitor));
+    let Some(monitor) = over else { return shown };
+    let own = st.screens.iter().find(|s| s.monitor == monitor);
+    // What the pill shows is newer than what is known of the screens, but it may be about another one.
+    let same = |to: Option<isize>| match to {
+        Some(m) => m == monitor,
+        None => own.is_none() || st.screens.len() == 1,
+    };
+    if let Some(l) = shown.filter(|l| st.cfg.quick.all_screens || same(l.1)) {
+        Some(l)
+    } else if let Some(s) = own.or_else(|| st.screens.first().filter(|_| st.cfg.quick.all_screens)) {
         Some((s.level, Some(s.monitor)))
     } else {
         st.bright.map(|b| (b as f32 / 100.0, None))
@@ -2731,15 +2741,23 @@ mod tests {
     fn light_target_prefers_active_pill_then_screen_then_panel() {
         let look = util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
-        assert_eq!(light_target(&st, 1), None);
+        assert_eq!(light_target(&st, Some(1)), None);
         st.bright = Some(40);
-        assert_eq!(light_target(&st, 1), Some((0.4, None)));
+        assert_eq!(light_target(&st, Some(1)), Some((0.4, None)));
         st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.25 });
-        assert_eq!(light_target(&st, 1), Some((0.4, None)));
-        assert_eq!(light_target(&st, 2), Some((0.25, Some(2))));
+        assert_eq!(light_target(&st, Some(1)), Some((0.4, None)));
+        assert_eq!(light_target(&st, Some(2)), Some((0.25, Some(2))));
         st.cfg.quick.all_screens = true;
-        assert_eq!(light_target(&st, 1), Some((0.25, Some(2))));
+        assert_eq!(light_target(&st, Some(1)), Some((0.25, Some(2))));
         st.light = Some(Light { level: 0.8, monitor: Some(7), until: Instant::now() + Duration::from_secs(60) });
-        assert_eq!(light_target(&st, 1), Some((0.8, Some(7))));
+        assert_eq!(light_target(&st, Some(1)), Some((0.8, Some(7))));
+        assert_eq!(light_target(&st, None), Some((0.8, Some(7))));
+        // Each screen has its own, whatever the pill still shows of the last one.
+        st.cfg.quick.all_screens = false;
+        st.screens.push(smooth_platform::power::Screen { monitor: 7, level: 0.7 });
+        assert_eq!([2, 7].map(|m| light_target(&st, Some(m))), [Some((0.25, Some(2))), Some((0.8, Some(7)))]);
+        assert_eq!(light_target(&st, None), Some((0.8, Some(7))));
+        st.light = Some(Light { level: 0.6, monitor: None, until: Instant::now() + Duration::from_secs(60) });
+        assert_eq!([1, 2].map(|m| light_target(&st, Some(m))), [Some((0.6, None)), Some((0.25, Some(2)))]);
     }
 }
