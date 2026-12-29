@@ -1284,7 +1284,8 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     } else {
         0.0
     };
-    let small = matches!(now, Pill::Volume | Pill::Light) && wide - 46.0 - behind(f) < LINE;
+    // One that lies down beside an upright bar has no neighbours to keep in place.
+    let small = matches!(now, Pill::Volume | Pill::Light) && !st.cfg.bar.edge.upright() && wide - 46.0 - behind(f) < LINE;
     // Where there was nothing, it has to come out anyway.
     if small && !(st.cfg.pill.at_rest == AtRest::Nothing && st.pill_below(ctx.monitor) == Pill::Idle) {
         let side = (wide - PILL_H).max(0.0) / 2.0;
@@ -1594,10 +1595,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
 /// round as it gets: the pill lies down for it, unless something is open there.
 fn brief(f: &mut Flow, st: &State, what: Pill) {
     let c = f.c;
-    let level = |f: &mut Flow, glyph: char, v: f32| {
+    let level = |f: &mut Flow, icon: IconRef, v: f32| {
         f.add(PILL_H, |ui, r| {
             ui.p.ring(r.cx(), r.cy(), 16.0, 2.6, v, c.accent, c.track);
-            ui.p.icon(glyph, r, 15.0, c.text);
+            match icon {
+                IconRef::Glyph(glyph) => ui.p.icon(glyph, r, 15.0, c.text),
+                icon => ui.picture(&icon, r.center(18.0, 18.0)),
+            }
         })
     };
     let sign = |f: &mut Flow, glyph: char| f.add(PILL_H, |ui, r| ui.p.icon(glyph, r, 17.0, c.dim));
@@ -1689,8 +1693,11 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             let Some(t) = &st.toast else { return };
             f.add(PILL_H, |ui, r| super::note::face(ui, t, r));
         }
-        Pill::Volume => level(f, volume_glyph(st), st.louder.as_ref().map_or(if st.sound.muted { 0.0 } else { st.sound.volume }, |l| l.1)),
-        Pill::Light => level(f, g::SUN, st.light.map_or(0.0, |l| l.0)),
+        Pill::Volume => match &st.louder {
+            Some((id, v)) => level(f, IconRef::App(id.clone()), *v),
+            None => level(f, IconRef::Glyph(volume_glyph(st)), if st.sound.muted { 0.0 } else { st.sound.volume }),
+        },
+        Pill::Light => level(f, IconRef::Glyph(g::SUN), st.light.map_or(0.0, |l| l.0)),
         Pill::Keyboard => {
             let l = st.keyboard.layout().map_or("", |l| &l.short);
             f.add(PILL_H, |ui, r| ui.center(l, r, 14.0, 600, c.text));
@@ -1847,6 +1854,25 @@ mod tests {
         assert_eq!((desk_name(&st, 0), desk_name(&st, 1)), ("Desktop 1".into(), "2 · Work".into()));
     }
 
+    #[test]
+    fn the_volume_of_an_app_has_its_picture_also_in_the_ring() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        st.louder = Some(("player".into(), 0.4));
+        st.cfg.pill.at_rest = AtRest::Dot;
+        // An upright bar has the ring only where the pill cannot lie down.
+        for (edge, no_place, ring) in [(Edge::Bottom, None, true), (Edge::Left, Some(ctx.monitor), true), (Edge::Left, None, false)] {
+            st.cfg.bar.edge = edge;
+            st.no_place.set(no_place);
+            let size = size(&st, &easel.gfx.shared, ctx, Island::Pill);
+            assert_eq!(size.0 == PILL_H, ring, "{edge:?}");
+            easel.draw(&st, ctx, size, |ui| draw(ui, Island::Pill));
+            assert!(st.wanted.borrow_mut().drain().any(|k| k == "player"), "{edge:?}");
+        }
+    }
     #[test]
     fn the_sign_of_an_input_method_moves_no_neighbour() {
         use super::*;
