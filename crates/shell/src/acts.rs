@@ -494,8 +494,14 @@ impl App {
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
-            // `say` only fills the place a new one would take: nothing is kept, and quiet does not stop it.
-            Act::TestNotification => self.say(tr("Test notification"), tr("Shows a sample using your current settings")),
+            // `say` keeps nothing, and quiet does not stop it. Something real that is there is sample enough.
+            Act::TestNotification if self.st.has_news() => {}
+            Act::TestNotification => {
+                self.say(tr("Test notification"), tr("Shows a sample using your current settings"));
+                if let Some(t) = &mut self.st.toast {
+                    t.to = To::Sample;
+                }
+            }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy_code(&c.digits) {

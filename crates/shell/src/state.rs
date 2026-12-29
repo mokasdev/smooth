@@ -510,6 +510,8 @@ pub enum To {
     Timer(bool),
     /// Something in the calendar, with the address if it is a video call.
     Event(Option<String>),
+    /// It only shows what others will look like.
+    Sample,
 }
 
 /// What is known about new versions.
@@ -1402,6 +1404,12 @@ impl State {
     pub fn tells(&self, monitor: isize) -> bool {
         self.told_on.is_none_or(|m| m == monitor)
     }
+    /// Whether something real has just come. A sample would hide it, or take it to another screen.
+    pub fn has_news(&self) -> bool {
+        let toast = self.toast.as_ref().filter(|t| t.to != To::Sample).map(|t| t.until);
+        let all = [toast, self.code.as_ref().map(|c| c.until), self.shot.map(|s| s.until)];
+        all.into_iter().flatten().any(|t| t > Instant::now())
+    }
     /// The corner of that screen that has a card for the newest notification now.
     pub fn card(&self, monitor: isize) -> Option<Corner> {
         let there = self.tells(monitor) && self.toast.as_ref().is_some_and(|t| t.until > Instant::now());
@@ -1795,6 +1803,20 @@ pub mod tests {
         assert!(st.pill(1) == Pill::Idle && st.card(1) == Some(Corner::TopRight));
         st.told_on = Some(2);
         assert_eq!([st.card(1), st.card(2)], [None, Some(Corner::TopRight)]);
+    }
+    #[test]
+    fn a_sample_only_takes_the_place_of_a_sample() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        assert!(!st.has_news());
+        let (now, soon) = (Instant::now(), Instant::now() + Duration::from_secs(60));
+        let note = os::notify::Note { id: 0, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        let mut told = |to, until| {
+            st.toast = Some(Toast { note: note.clone(), until, to });
+            st.has_news()
+        };
+        assert_eq!([told(To::Sender, soon), told(To::Flash, soon), told(To::Sender, now), told(To::Sample, soon)], [true, true, false, false]);
+        st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until: soon });
+        assert!(st.has_news());
     }
     #[test]
     fn a_notification_is_in_the_pill_until_its_time_is_up_unless_something_hides_it() {
