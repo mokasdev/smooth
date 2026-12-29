@@ -85,6 +85,8 @@ pub enum Tick {
     StartGroup,
     /// The pointer left a preview.
     Unhover,
+    /// A menu or a drag that kept a preview open is over, and the pointer may have left it meanwhile.
+    Strayed,
     /// Nothing has come of what was started.
     Passing,
     /// Put what was chosen where the user was writing.
@@ -331,6 +333,8 @@ pub struct App {
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    /// A menu or a drag keeps that panel open for now.
+    kept: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     active: bool,
@@ -525,6 +529,7 @@ impl App {
             focus: None,
             focus_name: String::new(),
             soft: false,
+            kept: false,
             before: 0,
             passing: None,
             active: false,
@@ -703,6 +708,11 @@ impl App {
         }
         if self.peeked.is_some_and(|h| !self.looks_at(h)) {
             self.end_peek();
+        }
+        // Whatever has ended it: a click, a key, or somebody else who took the pointer.
+        let kept = self.soft && self.keeps();
+        if std::mem::replace(&mut self.kept, kept) && self.soft && !kept {
+            self.later(Tick::Strayed, if self.touched.is_some() { crate::input::RESTS.as_millis() as u64 } else { 260 });
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -1048,7 +1058,12 @@ impl App {
                 }
             }
             Tick::Unhover => {
-                if self.soft && self.shown.menu.is_none() && matches!(self.grab, crate::input::Grab::None) {
+                if self.soft && !self.keeps() {
+                    self.close(false);
+                }
+            }
+            Tick::Strayed => {
+                if self.soft && !self.keeps() && !self.dropping && !self.point_anew() {
                     self.close(false);
                 }
             }
@@ -2870,6 +2885,10 @@ impl App {
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
+    }
+    /// A panel does not leave with the pointer while a menu is open or something is held.
+    fn keeps(&self) -> bool {
+        self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None)
     }
     /// Say which of the tiles are being looked at. Nobody reads anything for the others.
     fn watch(&mut self, panel: Option<&What>) {

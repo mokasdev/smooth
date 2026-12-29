@@ -463,6 +463,17 @@ impl App {
         }
     }
 
+    /// Look again where the pointer is: nobody told while something else had it. Returns whether it is on what leaves with it.
+    pub fn point_anew(&mut self) -> bool {
+        let (x, y) = self.pointer();
+        let on = util::monitor_at(x, y);
+        let Some(n) = self.screens.iter().position(|s| s.m.id == on) else { return false };
+        let at = self.screens[n].desktop_point(x, y);
+        let hit = self.screens[n].hit(&self.st, at.0, at.1);
+        self.point(n, hit.map(|_| at));
+        hit.is_some_and(|h| stays_with(self.panel(), h.0))
+    }
+
     fn may_peek(&self) -> bool {
         self.st.cfg.bar.peek && !self.run.hands_off && self.shown.menu.is_none() && matches!(self.grab, Grab::None)
     }
@@ -534,7 +545,7 @@ impl App {
         // The pictures of its windows are what one points at an app for.
         let rest = if calling { 1000 } else { [450, 250][windows.is_some() as usize] };
         if self.soft {
-            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
+            let over_it = hit.is_some_and(|h| stays_with(self.panel(), h.1));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
@@ -2424,6 +2435,10 @@ fn at_end(t: &TextBox) -> bool {
     t.anchor == t.caret && t.caret == t.len()
 }
 
+/// Whether a panel that leaves with the pointer stays while that is there: on itself, or on the island it is about.
+fn stays_with(panel: Option<&What>, slot: Slot) -> bool {
+    slot == Slot::Pop || matches!(slot, Slot::Bar(i) if panel.and_then(crate::overlay::panel_owner) == Some(i))
+}
 /// The result and the button that opens it have the same action, but different roles.
 fn opens_result(act: &Act, role: Role, selected: usize) -> bool {
     role == Role::Button && matches!(act, Act::Result(i) if *i == selected)
