@@ -168,7 +168,9 @@ pub fn finish(time: Duration) -> bool {
 
 /// Kept on a taskbar that was made clear, so whoever puts it back knows, also another process. The value says what
 /// it was like.
-const CLEAR: PCWSTR = w!("Smooth.Clear");
+const CLEAR: PCWSTR = w!("Mokabar.Clear");
+/// What the original keeps there.
+const CLEAR_ORIGINAL: PCWSTR = w!("Smooth.Clear");
 const WAS_PLAIN: isize = 1;
 const WAS_LAYERED: isize = 2;
 
@@ -192,7 +194,7 @@ fn clear(h: HWND) {
             SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
         }
         if SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).is_err() {
-            solid(h);
+            solid(h, CLEAR);
         }
     }
 }
@@ -223,9 +225,9 @@ fn alpha(h: HWND) -> Option<u8> {
     how.contains(LWA_ALPHA).then_some(a)
 }
 /// Undo `clear`. What can be seen comes first and needs no answer.
-fn solid(h: HWND) {
+fn solid(h: HWND, note: PCWSTR) {
     unsafe {
-        let was = GetPropW(h, CLEAR).0 as isize;
+        let was = GetPropW(h, note).0 as isize;
         if was == 0 {
             return;
         }
@@ -233,7 +235,7 @@ fn solid(h: HWND) {
         if was == WAS_PLAIN {
             SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
         }
-        let _ = RemovePropW(h, CLEAR);
+        let _ = RemovePropW(h, note);
     }
 }
 
@@ -296,6 +298,10 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    // First, as its note is about the time before ours.
+    if !crate::original::running() {
+        restore_original();
+    }
     crate::tray::return_tasks();
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
@@ -312,12 +318,29 @@ pub fn restore() {
         }
     };
     show();
-    bars.iter().for_each(|h| solid(*h));
+    bars.iter().for_each(|h| solid(*h, CLEAR));
     set_state(t.trim().parse().unwrap_or(ABS_ALWAYSONTOP));
     // Not before Explorer has answered. If it never does, there still is something for the guard to go by.
     let _ = std::fs::remove_file(note());
     // Another copy that is still running may have hidden it in the meantime.
     show();
+}
+
+/// The original was killed together with its guard and left the taskbar hidden: otherwise we would take that for how the user
+/// wants it. Its note is only read, and stays for its own next start.
+fn restore_original() {
+    crate::tray::return_tasks_of_original();
+    let left: Vec<_> = explorer_bars().into_iter().filter(|h| !unsafe { GetPropW(*h, CLEAR_ORIGINAL) }.is_invalid()).collect();
+    if left.is_empty() {
+        return;
+    }
+    for h in left {
+        let _ = unsafe { ShowWindowAsync(h, SW_SHOWNA) };
+        solid(h, CLEAR_ORIGINAL);
+    }
+    if let Ok(t) = std::fs::read_to_string(crate::original::data_dir().join("taskbar.txt")) {
+        set_state(t.trim().parse().unwrap_or(ABS_ALWAYSONTOP));
+    }
 }
 
 /// A taskbar that hides itself can come back stuck in view, until the pointer passes over it.
@@ -502,7 +525,9 @@ mod tests {
                     clear(h);
                     assert_eq!(alpha(h), Some(0));
                 }
-                solid(h);
+                solid(h, CLEAR_ORIGINAL);
+                assert_eq!(alpha(h), Some(0), "nothing to undo for the original");
+                solid(h, CLEAR);
                 assert_eq!(GetWindowLongPtrW(h, GWL_EXSTYLE), before);
                 assert!(alpha(h).is_none_or(|a| a == 255) && GetPropW(h, CLEAR).is_invalid());
                 DestroyWindow(h).unwrap();

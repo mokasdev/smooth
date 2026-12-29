@@ -1,3 +1,19 @@
+# Mokabar
+
+**한국어** · Mokabar는 [Smooth](https://github.com/fursonek/smooth)를 수정한 포크입니다. 원본은 Smooth 기여자들이 만들었고, Mokabar도 같은
+[GPL-3.0](LICENSE) 라이선스로 배포합니다. 원본 프로젝트가 만들거나 보증하는 프로그램이 아니므로, Mokabar의 문제는
+[이 저장소](https://github.com/mokasdev/smooth)에 알려 주세요. 아래는 원본 Smooth의 설명입니다. Mokabar에서는 실행 파일이
+`mokabar.exe`(ARM64는 `mokabar-arm64.exe`), 데이터 폴더가 `%LOCALAPPDATA%\Mokabar`이고, 새 버전은
+[이곳의 릴리스](https://github.com/mokasdev/smooth/releases)에서만 받습니다.
+
+**English** · Mokabar is a modified fork of [Smooth](https://github.com/fursonek/smooth) by the Smooth contributors, under the same
+[GPL-3.0](LICENSE) licence. The original project neither makes nor endorses it, so please report problems with Mokabar
+[here](https://github.com/mokasdev/smooth). What follows is the description of the original. In Mokabar the program is
+`mokabar.exe` (`mokabar-arm64.exe` on ARM64), its data is in `%LOCALAPPDATA%\Mokabar`, and new versions come only from
+[the releases here](https://github.com/mokasdev/smooth/releases).
+
+---
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>

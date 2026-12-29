@@ -24,12 +24,12 @@ mod update;
 mod views;
 mod win;
 
-use smooth_platform::{taskbar, util};
+use smooth_platform::{original, taskbar, util, vault};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
-const HELP: &str = "smooth [option]
+const HELP: &str = "mokabar [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
@@ -77,7 +77,7 @@ fn main() {
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
-        "--claude-statusline" => install::claude_line(),
+        install::FLAG => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
@@ -88,6 +88,10 @@ fn main() {
 }
 
 fn run(trial: bool) {
+    // Only for a start: a copy that is there already is still called.
+    if !trial && !guard::running() && original::running() {
+        return install::tell(smooth_core::origin::close_it_first());
+    }
     let since = Instant::now();
     while !guard::alone() {
         // One that is about to end no longer answers. Then this one takes its place.
@@ -95,6 +99,13 @@ fn run(trial: bool) {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    if std::env::var_os("SMOOTH_HOME").is_none() {
+        let brought = smooth_core::origin::bring(&original::data_dir(), &util::data_dir(), vault::unseal, vault::seal);
+        if let Some(news) = brought.and_then(|b| b.news()) {
+            // The bar does not wait for the answer.
+            util::thread("news", move || install::tell(&news));
+        }
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));

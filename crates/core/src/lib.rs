@@ -28,6 +28,7 @@ pub mod layout;
 pub mod looks;
 pub mod lyrics;
 pub mod night;
+pub mod origin;
 pub mod qr;
 pub mod quickadd;
 pub mod release;
@@ -47,4 +48,6 @@ pub mod wheel;
 pub use smooth_shapes::{color, geom, rect, Rect};
 
 /// The one place the product name lives.
-pub const APP: &str = "Smooth";
+pub const APP: &str = "Mokabar";
+/// The file it is installed as.
+pub const EXE: &str = "mokabar.exe";

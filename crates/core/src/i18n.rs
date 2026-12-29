@@ -9,9 +9,11 @@
 //! commas between them. They are understood next to the English ones.
 //!
 //! `build.rs` packs the files. A language that is not in use costs a few kilobytes of the program and no memory.
+use crate::origin::ORIGINAL;
+use crate::APP;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// What the user's setting says to follow the system.
 pub const AUTO: &str = "auto";
@@ -464,12 +466,24 @@ pub fn together(s: String) -> String {
     }
 }
 
+/// The keys and the files of the languages have the name of the original in them, so that what is changed there can be merged.
+/// Here it becomes ours, once for each text.
+fn renamed(text: &'static str) -> &'static str {
+    static OURS: Mutex<Option<HashMap<&'static str, &'static str>>> = Mutex::new(None);
+    if !text.contains(ORIGINAL) {
+        return text;
+    }
+    let mut ours = OURS.lock().unwrap_or_else(|e| e.into_inner());
+    ours.get_or_insert_default().entry(text).or_insert_with(|| text.replace(ORIGINAL, APP).leak())
+}
+
 pub fn tr(en: &'static str) -> &'static str {
-    current().texts().one.get(en).copied().unwrap_or(en)
+    renamed(current().texts().one.get(en).copied().unwrap_or(en))
 }
 /// The English text behind one that `tr` gave out, or nothing if it is English already.
 pub fn english(shown: &str) -> Option<&'static str> {
-    current().texts().one.iter().find(|(_, t)| **t == shown).map(|(en, _)| *en)
+    let ours = shown.contains(APP);
+    current().texts().one.iter().find(|(_, t)| **t == shown || ours && renamed(t) == shown).map(|(en, _)| renamed(en))
 }
 /// Whether every language other than English has this text.
 pub fn known(en: &str) -> bool {
@@ -486,10 +500,10 @@ pub fn plural(n: u64, one: &str, many: &str) -> String {
     let c = current();
     let forms = c.texts().forms.get(format!("{one}|{many}").as_str());
     let form = forms.and_then(|f| f.get(c.head().rule.form(n)).copied());
-    match form.unwrap_or(if n == 1 { one } else { many }) {
+    match form.unwrap_or(if n == 1 { one } else { many }).replace(ORIGINAL, APP) {
         f if f.contains("{}") => f.replace("{}", &n.to_string()),
         // "Two windows" is one word in Arabic.
-        f if forms.is_some_and(|all| all.iter().any(|f| f.contains("{}"))) => f.into(),
+        f if forms.is_some_and(|all| all.iter().any(|f| f.contains("{}"))) => f,
         f => format!("{n} {f}"),
     }
 }
@@ -632,6 +646,31 @@ mod tests {
 
         set_language("klingon");
         assert_eq!(language_code(), "en");
+    }
+    /// Also those that will be merged later, translated or not.
+    #[test]
+    fn every_text_has_our_name() {
+        let _g = alone();
+        for l in &LOCALES {
+            set_language(l.code);
+            let texts = l.texts();
+            for en in texts.one.keys() {
+                assert!(!tr(en).contains(ORIGINAL), "{}: {en}", l.code);
+            }
+            for forms in texts.forms.keys() {
+                let (one, many) = forms.split_once('|').unwrap();
+                assert!((0..30).all(|n| !plural(n, one, many).contains(ORIGINAL)), "{}: {forms}", l.code);
+            }
+            assert_eq!(tr("Smooth has a new text"), "Mokabar has a new text");
+            assert_eq!(plural(2, "window of Smooth", "windows of Smooth"), "2 windows of Mokabar");
+        }
+        set_language("ko");
+        assert_eq!(tr("Install Smooth"), "Mokabar 설치");
+        assert_eq!(english(tr("Install Smooth")), Some("Install Mokabar"));
+        assert_eq!(english(tr("Settings")), Some("Settings"));
+        set_language("en");
+        assert_eq!(tr("Install Smooth"), "Install Mokabar");
+        assert!(std::ptr::eq(tr("Install Smooth"), tr("Install Smooth")), "made only once");
     }
     #[test]
     fn from_right_to_left() {
