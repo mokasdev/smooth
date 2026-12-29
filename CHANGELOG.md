@@ -10,8 +10,8 @@ those who use Smooth: what they will notice, in plain words.
 - The rings for the batteries of devices also know the VXE Dragonfly R1 and the 8BitDo Ultimate 2, which talk to a receiver of their own. The
   quick settings list every wireless device with its battery, even one that is asleep or off.
 - They know many more devices now: controllers for Xbox and PlayStation, what is behind a receiver of Logitech, the Logitech G PRO X 2
-  LIGHTSPEED, the HyperX Cloud Alpha Wireless, the Keychron M5, the Razer Viper V3 Pro and DeathAdder V3 HyperSpeed, and mice behind a
-  HyperPolling receiver of Razer.
+  LIGHTSPEED, the HyperX Cloud Alpha Wireless, the Keychron M5, the Razer Viper V3 Pro, DeathAdder V3 HyperSpeed and BlackShark V2 Pro
+  (2020), and mice behind a HyperPolling receiver of Razer.
 - The pill can say when the battery of a wireless device is low, and each device has a switch for that. All of it is under Settings → Devices.
 
 ## 0.7.1

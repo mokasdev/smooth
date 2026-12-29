@@ -199,6 +199,17 @@ const PRODUCTS: &[Product] = &[
         ask: makers::razer_mouse,
     },
     Product {
+        id: "razer-blackshark-v2-pro",
+        name: "Razer BlackShark V2 Pro",
+        kind: DeviceKind::Headphones,
+        receivers: &["vid_1532&pid_0528&mi_03&col03"],
+        cables: &[],
+        talks: &[(0xff00, 1)],
+        way: Way::Feature(64),
+        every: 1,
+        ask: makers::blackshark,
+    },
+    Product {
         id: "hyperx-cloud-alpha",
         name: "HyperX Cloud Alpha Wireless",
         kind: DeviceKind::Headphones,

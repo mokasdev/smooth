@@ -1,6 +1,6 @@
 //! How the devices of `PRODUCTS` are asked, by maker, and the controllers that Windows has a driver for.
 use super::*;
-use smooth_core::devices::{hyperx, keychron, pads, razer, XINPUT};
+use smooth_core::devices::{blackshark, hyperx, keychron, pads, razer, XINPUT};
 use std::thread::sleep;
 use windows::Win32::UI::Input::XboxController::*;
 
@@ -45,6 +45,18 @@ pub fn razer_mouse(h: &Hid) -> Option<Said> {
     };
     let razer::Reply::Says(level) = ask(razer::LEVEL)? else { return Some(Answer::Silent.into()) };
     Some(razer::battery(level, level > 0 && ask(razer::CHARGING) == Some(razer::Reply::Says(1))).into())
+}
+
+pub fn blackshark(h: &Hid) -> Option<Said> {
+    h.set_feature(&blackshark::ask())?;
+    for _ in 0..5 {
+        sleep(Duration::from_millis(100));
+        if let Some(a) = blackshark::answer(&h.feature(blackshark::NUMBER)?) {
+            return Some(a.into());
+        }
+    }
+    // The receiver is well, but the headphones are off.
+    Some(Answer::Silent.into())
 }
 
 pub fn hyperx_alpha(h: &Hid) -> Option<Said> {

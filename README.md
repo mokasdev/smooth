@@ -102,7 +102,7 @@ that tell Windows their level, and with these that do not:
 
 - controllers: Xbox (in four steps, so the number is marked with `~`), DualShock 4, DualSense and DualSense Edge, 8BitDo Ultimate 2
 - mice: VXE Dragonfly R1, Keychron M5, Razer Viper V3 Pro and DeathAdder V3 HyperSpeed, and those of Razer behind a HyperPolling receiver
-- headphones: Logitech G PRO X 2 LIGHTSPEED, HyperX Cloud Alpha Wireless
+- headphones: Logitech G PRO X 2 LIGHTSPEED, HyperX Cloud Alpha Wireless, Razer BlackShark V2 Pro (2020)
 - mice and keyboards behind a Unifying, Bolt or Lightspeed receiver of Logitech
 
 A DualSense or DualShock 4 on Bluetooth is only listed while a program such as Steam has it send its long reports. Switch the rings on under

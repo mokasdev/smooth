@@ -1221,6 +1221,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let others = [
         said("mouse", "VXE Dragonfly R1", DeviceKind::Mouse, devices::Answer::Level { percent: 64, charging: true }),
         said("pad", "8BitDo Ultimate 2", DeviceKind::Gamepad, devices::Answer::Silent),
+        said("headset", "Razer BlackShark V2 Pro", DeviceKind::Headphones, devices::Answer::Charging),
         said("xinput@0", "Xbox Controller", DeviceKind::Gamepad, devices::Answer::Step { percent: 60, charging: false }),
     ];
     st.devices = devices::Memory::default().update(devices::together(&st.net.devices, &others), 0);
