@@ -2,11 +2,14 @@
 //!
 //! Only products in `RECEIVERS` are ever opened, and they are only asked for their state.
 use smooth_core::bluetooth::DeviceKind;
-use smooth_core::devices::{compx, ultimate2, Answer, Reading};
+use smooth_core::devices::{compx, readings, ultimate2, Answer, Reading, Socket};
+use crate::drives::property;
+use crate::util::utf16;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPKEY_Device_LocationPaths};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -16,12 +19,14 @@ struct Product {
     id: &'static str,
     name: &'static str,
     kind: DeviceKind,
-    /// Vendor and product, as they stand in the path of the device: the receiver, the cable.
-    paths: &'static [&'static str],
+    /// Vendor and product, as they stand in the path of the device.
+    receivers: &'static [&'static str],
+    cables: &'static [&'static str],
     /// The usage page and the usage of the part that answers, and the least length of its reports.
     talks: &'static [(u16, u16)],
     least: u16,
-    ask: fn(&Hid) -> Answer,
+    /// What it says, and whether it is the device itself on its cable.
+    ask: fn(&Hid) -> (Answer, bool),
 }
 
 const RECEIVERS: &[Product] = &[
@@ -29,7 +34,8 @@ const RECEIVERS: &[Product] = &[
         id: "vxe-r1",
         name: "VXE Dragonfly R1",
         kind: DeviceKind::Mouse,
-        paths: &["vid_3554&pid_f58a", "vid_3554&pid_f58c", "vid_373b&pid_1272"],
+        receivers: &["vid_3554&pid_f58a"],
+        cables: &["vid_3554&pid_f58c", "vid_373b&pid_1272"],
         talks: &[(0xff02, 2)],
         least: 17,
         ask: compx_mouse,
@@ -38,7 +44,8 @@ const RECEIVERS: &[Product] = &[
         id: "8bitdo-ultimate2",
         name: "8BitDo Ultimate 2",
         kind: DeviceKind::Gamepad,
-        paths: &["vid_2dc8&pid_310b", "vid_2dc8&pid_6012", "vid_2dc8&pid_6013"],
+        receivers: &["vid_2dc8&pid_310b", "vid_2dc8&pid_6013"],
+        cables: &["vid_2dc8&pid_6012"],
         talks: &[(0xff7a, 1), (0xffa0, 1)],
         least: 64,
         ask: ultimate2_pad,
@@ -47,36 +54,60 @@ const RECEIVERS: &[Product] = &[
 
 /// Ask everything once. Takes up to a second or two if something does not answer.
 pub fn read() -> Vec<Reading> {
-    let mut out = vec![];
+    let mut found: Vec<Socket> = vec![];
     let paths = interfaces();
     for p in RECEIVERS {
-        for which in p.paths {
-            let mut parts = paths.iter().filter(|x| x.contains(which)).peekable();
-            if parts.peek().is_none() {
-                continue;
+        for (which, cable) in p.receivers.iter().map(|w| (w, false)).chain(p.cables.iter().map(|w| (w, true))) {
+            for path in paths.iter().filter(|x| x.contains(which)) {
+                // Without a place it is one of a kind.
+                let place = place(path).unwrap_or_default();
+                let n = found.iter().position(|s| s.model == p.id && s.place == place).unwrap_or_else(|| {
+                    found.push(Socket { model: p.id, name: p.name, kind: p.kind, place, cable, answer: Answer::Silent });
+                    found.len() - 1
+                });
+                // Only one of its parts answers.
+                if found[n].answer == Answer::Silent {
+                    let (answer, wired) = Hid::open(path, p).map_or((Answer::Silent, false), |h| (p.ask)(&h));
+                    (found[n].answer, found[n].cable) = (answer, found[n].cable || wired);
+                }
             }
-            let answer = parts.filter_map(|x| Hid::open(x, p)).map(|h| (p.ask)(&h)).find(|a| *a != Answer::Silent).unwrap_or(Answer::Silent);
-            out.push(Reading { id: p.id.into(), name: p.name.into(), kind: p.kind, answer });
         }
     }
-    out
+    readings(found)
 }
 
-fn compx_mouse(h: &Hid) -> Answer {
+/// Where it is plugged in: the same for all parts of a device, and for whatever name it gives itself there.
+fn place(path: &str) -> Option<String> {
+    unsafe {
+        let id = property(|kind, b, n| CM_Get_Device_Interface_PropertyW(&HSTRING::from(path), &DEVPKEY_Device_InstanceId, kind, b, n, 0).into())?;
+        let mut node = 0;
+        (CM_Locate_DevNodeW(&mut node, &HSTRING::from(utf16(&id)), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS).then_some(())?;
+        loop {
+            // The parts of a device hang on it and have no place of their own.
+            if let Some(all) = property(|kind, b, n| CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_LocationPaths, kind, b, n, 0).into()) {
+                return utf16(&all).split("#USBMI(").next().map(str::to_string).filter(|p| !p.is_empty());
+            }
+            let child = node;
+            (CM_Get_Parent(&mut node, child, 0) == CR_SUCCESS).then_some(())?;
+        }
+    }
+}
+
+fn compx_mouse(h: &Hid) -> (Answer, bool) {
     // The receiver answers for a mouse that sleeps, with a level that means nothing.
     if h.ask(&compx::ask(compx::ONLINE), |r| compx::answers(compx::ONLINE, r)).is_some_and(|r| !compx::online(&r)) {
-        return Answer::Silent;
+        return (Answer::Silent, false);
     }
-    h.ask(&compx::ask(compx::BATTERY), |r| compx::answers(compx::BATTERY, r)).and_then(|r| compx::battery(&r)).unwrap_or(Answer::Silent)
+    (h.ask(&compx::ask(compx::BATTERY), |r| compx::answers(compx::BATTERY, r)).and_then(|r| compx::battery(&r)).unwrap_or(Answer::Silent), false)
 }
 
-fn ultimate2_pad(h: &Hid) -> Answer {
+fn ultimate2_pad(h: &Hid) -> (Answer, bool) {
     let ask = |what: &[u8]| h.ask(what, |r| ultimate2::answers(what, r));
     let wired = ask(ultimate2::INFO).is_some_and(|r| ultimate2::wired(&r));
     if !wired && ask(ultimate2::LINK).is_some_and(|r| !ultimate2::linked(&r)) {
-        return Answer::Silent;
+        return (Answer::Silent, false);
     }
-    ask(ultimate2::BATTERY).and_then(|r| ultimate2::battery(&r, wired)).unwrap_or(Answer::Silent)
+    (ask(ultimate2::BATTERY).and_then(|r| ultimate2::battery(&r, wired)).unwrap_or(Answer::Silent), wired)
 }
 
 /// The paths of all input devices, in lower case.

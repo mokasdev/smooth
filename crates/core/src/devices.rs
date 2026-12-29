@@ -27,6 +27,34 @@ pub enum Answer {
     Silent,
 }
 
+/// What was found where something is plugged in: a receiver, or the device itself on its cable.
+#[derive(Clone, Debug)]
+pub struct Socket {
+    pub model: &'static str,
+    pub name: &'static str,
+    pub kind: DeviceKind,
+    pub place: String,
+    pub cable: bool,
+    pub answer: Answer,
+}
+
+/// The devices behind the sockets, each by its own place, since two of a model answer alike. One on its cable goes by the
+/// place of its receiver, as far as that can be told: a device that answers over the air is not the one on the cable.
+pub fn readings(found: Vec<Socket>) -> Vec<Reading> {
+    let id = |s: &Socket| format!("{}@{}", s.model, s.place);
+    let place = |s: &Socket| {
+        if !s.cable || found.iter().filter(|o| o.cable && o.model == s.model).count() > 1 {
+            return id(s);
+        }
+        let mut own = found.iter().filter(|o| !o.cable && o.model == s.model && (o.answer == Answer::Silent || s.answer == Answer::Silent));
+        match (own.next(), own.next()) {
+            (Some(receiver), None) => id(receiver),
+            _ => id(s),
+        }
+    };
+    found.iter().map(|s| Reading { id: place(s), name: s.name.into(), kind: s.kind, answer: s.answer }).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
     /// The same for a device on its receiver and on its cable.
@@ -216,6 +244,23 @@ mod tests {
         let mut m = Memory::default();
         m.update(vec![reading("a", level(40, true))], 0);
         assert!(!m.update(vec![reading("a", level(41, false))], 60)[0].charging);
+    }
+    #[test]
+    fn two_of_a_model_are_two_devices() {
+        let at = |place: &str, cable, answer| Socket { model: "mouse", name: "Mouse", kind: DeviceKind::Mouse, place: place.into(), cable, answer };
+        let look = |found: &[Socket]| Memory::default().update(readings(found.to_vec()), 0);
+        let ids = |found: &[Socket]| look(found).iter().map(|d| (d.id.clone(), d.percent)).collect::<Vec<_>>();
+        let two = [at("1", false, level(15, false)), at("2", false, level(12, false))];
+        assert_eq!(ids(&two), [("mouse@2".to_string(), Some(12)), ("mouse@1".to_string(), Some(15))]);
+        let mut told = HashSet::new();
+        assert_eq!(running_low(&mut told, &look(&two), &Default::default()).len(), 2);
+        // On the cable it is still the one of its receiver, which then hears nothing.
+        let cable = at("3", true, level(40, true));
+        assert_eq!(ids(&[at("1", false, Answer::Silent), cable.clone()]), [("mouse@1".to_string(), Some(40))]);
+        assert_eq!(ids(&[at("1", false, Answer::Silent), two[1].clone(), cable.clone()]), [("mouse@2".to_string(), Some(12)), ("mouse@1".to_string(), Some(40))]);
+        // One that answers over the air is another one, and between two that sleep nobody can choose.
+        assert_eq!(ids(&[two[0].clone(), cable.clone()]).len(), 2);
+        assert_eq!(ids(&[at("1", false, Answer::Silent), at("2", false, Answer::Silent), cable]).len(), 3);
     }
     #[test]
     fn the_emptiest_are_on_the_bar() {
