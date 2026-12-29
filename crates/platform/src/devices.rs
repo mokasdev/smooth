@@ -1,10 +1,10 @@
 //! Batteries of wireless devices that Windows knows nothing about: their receivers answer when asked.
 //!
 //! Only products in `RECEIVERS` are ever opened, and they are only asked for their state.
-use smooth_core::bluetooth::DeviceKind;
-use smooth_core::devices::{compx, readings, ultimate2, Answer, Reading, Socket};
 use crate::drives::property;
 use crate::util::utf16;
+use smooth_core::bluetooth::DeviceKind;
+use smooth_core::devices::{compx, readings, ultimate2, Answer, Reading, Socket};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;

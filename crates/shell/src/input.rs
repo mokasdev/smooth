@@ -1310,7 +1310,14 @@ impl App {
             Slide::Volume => Some(self.st.sound.volume),
             Slide::Brightness(m) => self.st.screens.iter().find(|x| x.monitor == *m).map(|x| x.level),
             Slide::Light => self.st.light.map(|l| l.level),
-            Slide::App(exe) => self.st.sound.sessions.iter().find(|x| x.exe.eq_ignore_ascii_case(exe)).map(|x| x.volume).or_else(|| self.st.louder.as_ref().filter(|l| l.exe.eq_ignore_ascii_case(exe)).map(|l| l.volume)),
+            Slide::App(exe) => self
+                .st
+                .sound
+                .sessions
+                .iter()
+                .find(|x| x.exe.eq_ignore_ascii_case(exe))
+                .map(|x| x.volume)
+                .or_else(|| self.st.louder.as_ref().filter(|l| l.exe.eq_ignore_ascii_case(exe)).map(|l| l.volume)),
             _ => None,
         }
     }
