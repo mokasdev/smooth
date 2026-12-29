@@ -195,6 +195,8 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         What::Tip(_) => ("tip".into(), String::new()),
+        // What was typed finds another list, however many are in it.
+        What::Menu(Menu::Fonts) => ("fonts".into(), st.draft(Field::Font).into()),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -312,6 +314,12 @@ mod tests {
         let clips = key(&st, &What::Clips, 0);
         st.sort = smooth_core::stash::Sort::Pictures;
         assert_eq!(change(&clips, &key(&st, &What::Clips, 0)), Change::Content);
+        let fonts = |st: &mut State, typed: &str| {
+            st.drafts.insert(Field::Font, smooth_core::edit::TextBox::new(typed));
+            key(st, &What::Menu(Menu::Fonts), 0)
+        };
+        let (all, some, others) = (fonts(&mut st, ""), fonts(&mut st, "ar"), fonts(&mut st, "ge"));
+        assert_eq!([change(&all, &some), change(&some, &others), change(&others, &fonts(&mut st, "ge"))], [Change::Content, Change::Content, Change::InPlace]);
         let start = key(&st, &What::Start, 0);
         st.start_folder = Some(1);
         assert_eq!(change(&start, &key(&st, &What::Start, 0)), Change::InPlace);
