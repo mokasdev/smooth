@@ -72,15 +72,23 @@ pub fn autostart() -> bool {
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
 }
 /// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one. Another copy that is
-/// still there was chosen, and stays. An entry of this copy from before gets its logon task.
+/// still there was chosen, and stays. An entry of this copy from before gets its logon task, as does one whose task is gone.
 pub fn mend_autostart() {
     let Some(entry) = util::reg_text(HKEY_CURRENT_USER, RUN, APP) else { return };
     let here = exe();
     let ours = entry.to_lowercase().contains(&here.to_string_lossy().to_lowercase());
     if ours || !starts(&entry) {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &command_line(&here));
-        // Not worth waiting for.
-        std::thread::spawn(move || make_task(&here));
+        let line = command_line(&here);
+        let old = entry != line;
+        if old {
+            let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &line);
+        }
+        // Not worth waiting for. A task that is there may have been changed or switched off by its owner.
+        std::thread::spawn(move || {
+            if old || !schtasks(&["/query", "/tn", &task_name()]) {
+                make_task(&here);
+            }
+        });
     }
 }
 pub fn set_autostart(on: bool) -> Done {
