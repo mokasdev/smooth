@@ -59,7 +59,7 @@ pub struct Net {
     /// Also only those that are watched.
     pub vpns: Vec<Vpn>,
     /// The one that is being connected, or let go.
-    pub dialing: Option<(String, bool)>,
+    pub dialing: Option<(vpn::Id, bool)>,
     pub networks: Vec<Wifi>,
     pub scanning: bool,
     /// Windows wants the location permission before it lists networks.
@@ -133,8 +133,6 @@ impl Seen {
     fn replace(&mut self, list: Vec<Entry>, now: Instant) -> Vec<Wifi> {
         if list.len() > 1 {
             self.0.clear();
-        } else {
-            self.0.values_mut().for_each(|(_, e)| e.wifi.connected = false);
         }
         self.update(list, now)
     }
@@ -173,9 +171,9 @@ pub enum Cmd {
     Airplane(bool),
     Hotspot(bool),
     /// Connect a VPN, or let it go.
-    Vpn(String, bool),
+    Vpn(vpn::Id, bool),
     /// Whether that worked.
-    Dialed(String, bool),
+    Dialed(vpn::Id, bool),
     Watch(Watch),
     /// Connect a paired device, or let it go.
     Ask(u128, bool),
@@ -623,16 +621,16 @@ pub fn start(post: Post<Net>, changed: Post<()>) -> Sender<Cmd> {
                         crate::util::open(hotspot::PAGE);
                     }
                 }
-                Cmd::Vpn(name, on) => {
-                    net.dialing = Some((name.clone(), on));
+                Cmd::Vpn(id, on) => {
+                    net.dialing = Some((id.clone(), on));
                     let own = own.clone();
                     crate::util::thread("vpn", move || {
-                        let done = vpn::switch(&name, on);
-                        let _ = own.send(Cmd::Dialed(name, done));
+                        let done = vpn::switch(&id, on);
+                        let _ = own.send(Cmd::Dialed(id, done));
                     });
                 }
-                Cmd::Dialed(name, done) => {
-                    net.dialing.take_if(|d| d.0 == name);
+                Cmd::Dialed(id, done) => {
+                    net.dialing.take_if(|d| d.0 == id);
                     if !done {
                         // There Windows asks for the password, or says what is wrong.
                         crate::util::open(vpn::PAGE);
@@ -882,6 +880,8 @@ mod tests {
         assert_eq!(seen.update(vec![e(w("new", 50, true))], at(31)), [w("new", 50, true), w("old", 80, false)]);
         // Nothing from an hour ago is shown when the panel opens again.
         assert_eq!(seen.update(vec![e(w("cafe", 40, false))], at(3600)), [w("cafe", 40, false)]);
+    }
+
     #[test]
     fn a_scan_that_finds_hardly_anything_ends_the_others_after_a_while() {
         let e = |ssid: &str, connected| Entry { wifi: Wifi { ssid: ssid.into(), connected, ..Default::default() }, auth: DOT11_AUTH_ALGO_WPA3_SAE, cipher: DOT11_CIPHER_ALGO_CCMP };
@@ -897,8 +897,6 @@ mod tests {
         assert_eq!(names(seen.replace(vec![e("b", true)], at(40))), ["b"]);
         assert_eq!(names(seen.replace(vec![], at(50))), ["b"]);
         assert!(seen.replace(vec![], at(70)).is_empty());
-    }
-
     }
 
     #[test]
