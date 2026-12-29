@@ -1021,7 +1021,7 @@ impl App {
             let (x, y, place) = screen.on_desktop(point, at.from);
             // Some programs open their menu with the left button too.
             if c == tray::Click::Right || self.shown.panel.is_none() {
-                self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
+                self.begin_tray_menu(screen.input, t.clone(), tray::owner_pid(&t));
             }
             tray::click(&t, c, x, y, place);
         }

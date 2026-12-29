@@ -42,6 +42,10 @@ impl Icon {
         (0x7820_AE73..=0x7820_AE76).contains(&(self.guid as u32))
     }
 
+    /// Whether both are the same icon, whatever it shows now. A window can have several.
+    pub fn same(&self, o: &Icon) -> bool {
+        self.matches(o.guid, o.hwnd, o.uid)
+    }
     fn matches(&self, guid: u128, hwnd: isize, uid: u32) -> bool {
         if guid != 0 {
             self.guid == guid
@@ -1067,6 +1071,13 @@ mod tests {
         go(&mut l, named(DELETE, 67296, 0));
         go(&mut l, named(ADD, 72951, 0));
         assert_eq!(l[0].pin_key, key);
+    }
+    #[test]
+    fn icons_of_one_window_are_told_apart() {
+        let icon = |hwnd, uid, guid| Icon { hwnd, uid, guid, ..Default::default() };
+        assert!(icon(1, 7, 0).same(&Icon { tip: "New".into(), ..icon(1, 7, 0) }) && icon(1, 7, 5).same(&icon(2, 8, 5)));
+        assert!(!icon(1, 7, 0).same(&icon(1, 8, 0)) && !icon(1, 7, 0).same(&icon(2, 7, 0)));
+        assert!(!icon(1, 7, 5).same(&icon(1, 7, 6)) && !icon(1, 7, 5).same(&icon(1, 7, 0)) && !icon(1, 7, 0).same(&icon(1, 7, 5)));
     }
     #[test]
     fn an_icon_by_number_leaves_the_one_by_guid_alone() {
