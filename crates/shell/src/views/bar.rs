@@ -1084,7 +1084,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 ui.p.fill(line, 0.5, c.track);
             }
             if title > 0.0 {
-                ui.text(&name, rect(r.right() - 2.0, r.y, title - 6.0, r.h), 12.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+                ui.out.sprites.push(Sprite {
+                    key: format!("title:{key}"),
+                    r: rect(r.right() - 2.0, r.y, title - 6.0, r.h),
+                    draw: Drawn::Label(name.clone(), if on { 600 } else { 400 }, if on { c.text } else { c.dim }),
+                    badge: None,
+                    magnify: false,
+                });
             }
             let alert = st.alert(t);
             let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
@@ -1957,6 +1963,29 @@ mod tests {
         assert_eq!(look(100, false, true, false), (g::CHARGING[10], c.text), "full and plugged in all day is no news");
         assert_eq!(look(18, false, false, true), (g::SAVER[2], c.warn));
         assert_eq!(look(8, false, false, true), (g::SAVER[1], c.bad), "nearly empty counts for more");
+    }
+    #[test]
+    fn app_titles_move_as_keyed_label_sprites() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.titles = true;
+        st.cfg.bar.several = Several::Apart;
+        st.active = 1;
+        st.wins = vec![
+            smooth_platform::wins::Win { hwnd: 1, title: "Alpha".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 },
+            smooth_platform::wins::Win { hwnd: 2, title: "Beta".into(), aumid: String::new(), exe: String::new(), pid: 2, minimized: false, monitor: 0 },
+        ];
+        st.tasks = vec![smooth_core::tasks::Task { id: "a".into(), windows: vec![1], ..Default::default() }, smooth_core::tasks::Task { id: "b".into(), windows: vec![2], ..Default::default() }];
+        let ctx = Ctx { apps: 2, monitor: 0, w: 1920.0, h: 1080.0 };
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let (w, h) = size(&st, &sh, ctx, Island::Apps);
+        let out = easel.draw(&st, ctx, (w, h), |ui| draw(ui, Island::Apps));
+        for (id, hwnd, title) in [("a", 1, "Alpha"), ("b", 2, "Beta")] {
+            let key = st.icon_of(id, hwnd);
+            assert!(out.sprites.iter().any(|s| s.key == key), "missing icon sprite for {title}");
+            assert!(out.sprites.iter().any(|s| s.key == format!("title:{key}") && !s.magnify && matches!(&s.draw, Drawn::Label(t, _, _) if t == title)), "missing label sprite for {title}");
+        }
     }
     #[test]
     fn codes_are_split_in_half() {
