@@ -1314,7 +1314,11 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     } else {
         0.0
     };
-    let small = matches!(now, Pill::Volume | Pill::Light) && wide - 46.0 - behind(f) < LINE;
+    let level = matches!(now, Pill::Volume | Pill::Light);
+    // Over the windows it is in nobody's way.
+    let lies = st.cfg.bar.edge.upright();
+    let wide = if level && lies && wide - 46.0 - behind(f) < LINE { 0.0 } else { wide };
+    let small = level && !lies && wide - 46.0 - TAIL < LINE;
     // Where there was nothing, it has to come out anyway.
     if small && !(st.cfg.pill.at_rest == AtRest::Nothing && st.pill_below(ctx.monitor) == Pill::Idle) {
         let side = (wide - PILL_H).max(0.0) / 2.0;
@@ -1335,6 +1339,8 @@ fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
 }
 /// The shortest line that still shows how much. Below that a ring does.
 const LINE: f32 = 40.0;
+/// What is left behind the line where there is no room for the number.
+const TAIL: f32 = 16.0;
 /// What the number behind the line takes.
 fn behind(f: &Flow) -> f32 {
     29.0 + f.wide("100%", 13.0, 600).ceil()
@@ -1784,24 +1790,37 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
     }
     f.gap(18.0 + side);
 }
-/// A line that shows how much, and the number.
+/// A line that shows how much, and the number if there is room for both.
 fn level(f: &mut Flow, v: f32, wide: f32, label: &str, slide: Slide) {
     let v = v.clamp(0.0, 1.0);
     let c = f.c;
-    let room = wide - f.x - behind(f);
-    f.add(if room < LINE { 130.0 } else { room }, |ui, r| {
-        let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
-        ui.p.fill(b, 3.0, c.track);
-        ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
-        let knob = 6.0;
-        ui.p.circle(b.x + knob + (b.w - 2.0 * knob) * v, b.cy(), knob, c.accent.mix(c.text, 0.35));
-        // Keep height <= 26.0 so input.rs uses linear slider math rather than thick-capsule math.
-        let hit = rect(r.x, r.cy() - 13.0, r.w, 26.0);
-        let s = ui.spot(hit, label, 0.0, Act::Slide(slide));
-        s.role = Role::Slider;
-        s.glow = None;
-        s.value = v;
-    });
+    let (room, alone) = (wide - f.x - behind(f), wide - f.x - TAIL);
+    let bare = room < LINE && alone >= LINE;
+    f.add(
+        if bare {
+            alone
+        } else if room < LINE {
+            130.0
+        } else {
+            room
+        },
+        |ui, r| {
+            let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
+            ui.p.fill(b, 3.0, c.track);
+            ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+            let knob = 6.0;
+            ui.p.circle(b.x + knob + (b.w - 2.0 * knob) * v, b.cy(), knob, c.accent.mix(c.text, 0.35));
+            // Keep height <= 26.0 so input.rs uses linear slider math rather than thick-capsule math.
+            let hit = rect(r.x, r.cy() - 13.0, r.w, 26.0);
+            let s = ui.spot(hit, label, 0.0, Act::Slide(slide));
+            s.role = Role::Slider;
+            s.glow = None;
+            s.value = v;
+        },
+    );
+    if bare {
+        return f.gap(TAIL);
+    }
     f.gap(12.0);
     f.sized(&percent(v), "100%", 13.0, 600, c.text);
     f.gap(16.0);
