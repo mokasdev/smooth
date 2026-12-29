@@ -504,12 +504,15 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
         let mut all = vec![];
+        let mut keep = std::collections::HashSet::new();
         for u in &urls {
             let local = std::path::Path::new(u).is_file();
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
+            let name = format!("{:016x}.ics", hash(u));
+            let copy = dir.join(&name);
             let text = if local {
                 ics::read_file(std::path::Path::new(u), LARGEST).unwrap_or_default()
             } else {
+                keep.insert(name);
                 match os::web::get_up_to(u, LARGEST) {
                     Ok(t) if ics::whole(&t) => {
                         let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
@@ -519,6 +522,13 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
                 }
             };
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
+        }
+        // Remove cached copies of calendars that were removed from settings.
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".ics") && !keep.contains(&name) {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
         all.sort_by_key(|e| e.start);
         link.send(Msg::Events(turn, all));
