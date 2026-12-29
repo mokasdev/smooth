@@ -952,9 +952,9 @@ mod tests {
         let pages = Mutex::new(vec![]);
         kept(&pages, "slow", || {
             // While this one is still on its way.
-            assert_eq!(kept(&pages, "quick", || "b".into()), "b");
+            assert_eq!(kept(&pages, "quick", || Some("b".into())), "b");
             assert_eq!(kept(&pages, "slow", || unreachable!("asked for twice")), "");
-            "a".into()
+            Some("a".into())
         });
         for (url, text) in [("slow", "a"), ("quick", "b")] {
             assert_eq!(kept(&pages, url, || unreachable!("asked for again too soon")), text);
@@ -963,7 +963,7 @@ mod tests {
         pages.lock().unwrap()[0].at = Instant::now().checked_sub(std::time::Duration::from_secs(300));
         let text = kept(&pages, "slow", || {
             assert_eq!(kept(&pages, "slow", || unreachable!("asked for twice")), "a");
-            "c".into()
+            Some("c".into())
         });
         assert_eq!(text, "c");
     }
