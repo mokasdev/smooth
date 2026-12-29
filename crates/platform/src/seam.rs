@@ -66,12 +66,22 @@ struct Hand {
     called: bool,
 }
 impl Hand {
-    fn look(&mut self, now: Instant, p: (i32, i32), seams: &[Seam]) -> Option<Touch> {
-        let (then, was) = self.last.replace((now, p)).unwrap_or((now, p));
+    /// The pointer begins to move again. Until now it was where it was seen last, and it may be past an edge before the next look.
+    fn wake(&mut self, now: Instant, seams: &[Seam]) {
+        if let Some((_, p)) = self.last {
+            self.last = Some((now, p));
+            self.at_home(now, p, seams);
+        }
+    }
+    fn at_home(&mut self, now: Instant, p: (i32, i32), seams: &[Seam]) {
         for s in seams.iter().filter(|s| s.depth(p).is_some_and(|d| d > 0.0)) {
             self.home.retain(|h| h.0 != s.monitor);
             self.home.push((s.monitor, now));
         }
+    }
+    fn look(&mut self, now: Instant, p: (i32, i32), seams: &[Seam]) -> Option<Touch> {
+        let (then, was) = self.last.replace((now, p)).unwrap_or((now, p));
+        self.at_home(now, p, seams);
         let near = seams.iter().filter_map(|s| Some((s, s.depth(p)?))).min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
         let at = near.and_then(|(s, depth)| {
             if depth > 0.0 {
@@ -137,6 +147,7 @@ fn pressed() -> bool {
 }
 /// Follow the pointer until it rests, or is out of reach: on the secure desktop nobody is told where it is.
 fn follow(hand: &mut Hand, post: &Post<Touch>) {
+    hand.wake(Instant::now(), &seams());
     let mut moved = (Instant::now(), (0, 0));
     loop {
         let mut at = POINT::default();
@@ -227,6 +238,21 @@ mod tests {
         let lines = [300, 500, 715, 1460, 1468, 1470, 1470, 1470, 1470];
         let v: Vec<_> = (0..).zip(lines).filter_map(|(i, y)| hand.look(start + Duration::from_millis(16 * i), (100, y), &seams)).collect();
         assert_eq!(v.last(), Some(&Touch { monitor: 2, x: 100, called: true }), "the other edge was nearer until it had crossed this one");
+    }
+    #[test]
+    fn the_first_look_after_a_pause_may_already_be_past_the_edge() {
+        let s = [seam(true, 1.0)];
+        let after_a_pause = |rest: i32, lines: &[i32]| {
+            let (start, mut hand) = (Instant::now(), Hand::default());
+            hand.look(start, (100, rest), &s);
+            let woken = start + Duration::from_secs(60);
+            hand.wake(woken, &s);
+            let look = |(i, y): (usize, &i32)| hand.look(woken + Duration::from_millis(16 * i as u64), (100, *y), &s);
+            lines.iter().enumerate().filter_map(look).map(|t| t.called).collect::<Vec<_>>()
+        };
+        assert_eq!(after_a_pause(-200, &[25, 33, 35, 35, 35, 35]), [false, true]);
+        assert!(after_a_pause(-200, &[25, 130, 240]).is_empty(), "on the way to the next screen");
+        assert!(after_a_pause(200, &[25, 25, 25, 25, 25, 25]).is_empty(), "it rested on the next screen");
     }
     #[test]
     fn a_bar_at_the_top_of_the_lower_screen() {
