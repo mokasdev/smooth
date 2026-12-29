@@ -42,6 +42,8 @@ pub struct Net {
     pub online: bool,
     /// Name of the connection; the network's name on Wi-Fi.
     pub name: String,
+    /// Name of the active Wi-Fi network even when a virtual or TUN adapter carries the default route.
+    pub wifi_name: Option<String>,
     pub wireless: bool,
     /// 0–4.
     pub bars: u8,
@@ -221,12 +223,31 @@ fn watch_airplane(tx: Sender<Cmd>) {
 }
 
 fn status(n: &mut Net) {
-    (n.online, n.name, n.wireless, n.bars) = (false, String::new(), false, 0);
-    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
-    n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
-    n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
-    n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
-    n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    (n.online, n.name, n.wifi_name, n.wireless, n.bars) = (false, String::new(), None, false, 0);
+    if let Ok(p) = NetworkInformation::GetInternetConnectionProfile() {
+        n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
+        n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
+        n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
+        n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    }
+    if n.wireless && !n.name.is_empty() {
+        n.wifi_name = Some(n.name.clone());
+    } else if let Ok(all) = NetworkInformation::GetConnectionProfiles() {
+        for p in all {
+            if p.IsWlanConnectionProfile().unwrap_or(false) && p.GetNetworkConnectivityLevel().is_ok_and(|l| l != NetworkConnectivityLevel::None) {
+                if let Ok(name) = p.ProfileName() {
+                    let s = name.to_string();
+                    if !s.is_empty() {
+                        n.wifi_name = Some(s);
+                        if !n.wireless {
+                            n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }
 
 struct Entry {

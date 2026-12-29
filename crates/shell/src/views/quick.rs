@@ -356,10 +356,20 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
     let open = |q: Quick| Act::Open(What::Quick(q));
     match t {
         Tile::Network => {
-            let name = if n.name.is_empty() { tr("Not connected") } else { &n.name };
+            let wifi_name = n.wifi_name.as_deref().filter(|s| !s.is_empty());
+            let name = wifi_name.or_else(|| (!n.name.is_empty()).then_some(n.name.as_str())).unwrap_or(tr("Not connected"));
             match n.wifi {
-                Some(on) if n.wireless || n.name.is_empty() => {
-                    wide(ui, r, t, if on { net_glyph(st) } else { g::WIFI[0] }, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(open(Quick::Wifi)))
+                Some(on) if n.wireless || wifi_name.is_some() || n.name.is_empty() => {
+                    let glyph = if on {
+                        if n.wireless {
+                            net_glyph(st)
+                        } else {
+                            g::WIFI[n.bars.min(4) as usize]
+                        }
+                    } else {
+                        g::WIFI[0]
+                    };
+                    wide(ui, r, t, glyph, "Wi-Fi", if on { name } else { tr("Off") }, on, Act::Wifi(!on), Some(open(Quick::Wifi)))
                 }
                 w => {
                     let act = if w.is_some() { open(Quick::Wifi) } else { page(t) };
