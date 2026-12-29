@@ -192,7 +192,7 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     for (c, v, exe) in controls(d).unwrap_or_default() {
         unsafe {
             let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
-            match out.iter_mut().find(|o| o.exe == s.exe) {
+            match out.iter_mut().find(|o| o.exe.eq_ignore_ascii_case(&s.exe)) {
                 Some(o) => o.playing |= s.playing,
                 None => out.push(s),
             }
@@ -337,13 +337,13 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
                         }
                     }
                     Cmd::SessionStep(exe, n) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
                             let x = ((s.GetMasterVolume().unwrap_or(1.0) * 100.0).round() + *n as f32) / 100.0;
                             let x = x.clamp(0.0, 1.0);
                             let _ = s.SetMasterVolume(x, std::ptr::null());
@@ -352,7 +352,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2.eq_ignore_ascii_case(exe)) {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
