@@ -597,7 +597,8 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     } else if st.net.networks.is_empty() {
         ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
     } else {
-        let more = st.wifi_ask.is_some() as usize + st.net.networks.iter().filter(|w| opened(st, w)).count();
+        let ask = st.wifi_ask.as_deref().is_some_and(|ssid| st.net.networks.iter().any(|w| w.ssid == ssid));
+        let more = ask as usize + st.net.networks.iter().filter(|w| opened(st, w)).count();
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + more as f32 * 46.0));
     }
 }
