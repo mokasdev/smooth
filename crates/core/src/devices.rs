@@ -3,6 +3,7 @@
 //!
 //! The protocols were worked out by others; the two in this file follow the drivers of BatteryHub
 //! (<https://github.com/krisgfx9/Wireless-Device-Battery-Monitor>, GPL-3.0) and the sources they name.
+pub mod hyperx;
 pub mod keychron;
 pub mod logitech;
 pub mod pads;

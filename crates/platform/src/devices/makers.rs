@@ -1,6 +1,6 @@
 //! How the devices of `PRODUCTS` are asked, by maker, and the controllers that Windows has a driver for.
 use super::*;
-use smooth_core::devices::{keychron, pads, razer, XINPUT};
+use smooth_core::devices::{hyperx, keychron, pads, razer, XINPUT};
 use std::thread::sleep;
 use windows::Win32::UI::Input::XboxController::*;
 
@@ -45,6 +45,15 @@ pub fn razer_mouse(h: &Hid) -> Option<Said> {
     };
     let razer::Reply::Says(level) = ask(razer::LEVEL)? else { return Some(Answer::Silent.into()) };
     Some(razer::battery(level, level > 0 && ask(razer::CHARGING) == Some(razer::Reply::Says(1))).into())
+}
+
+pub fn hyperx_alpha(h: &Hid) -> Option<Said> {
+    let ask = |what| h.ask_for(500, &hyperx::ask(what), |r| hyperx::answer(what, r));
+    if ask(hyperx::OFF)? == 1 {
+        return Some(Answer::Silent.into());
+    }
+    let level = ask(hyperx::LEVEL)?;
+    Some(hyperx::battery(level, ask(hyperx::CHARGING) == Some(1)).unwrap_or(Answer::Silent).into())
 }
 
 /// Whatever the Xbox driver knows. It has four places, and looking at empty ones costs Windows a search for controllers, so it is

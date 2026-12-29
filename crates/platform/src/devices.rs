@@ -28,7 +28,7 @@ struct Product {
     /// Vendor and product, as they stand in the path of the device.
     receivers: &'static [&'static str],
     cables: &'static [&'static str],
-    /// The usage page and the usage of the part that answers.
+    /// The usage page and the usage of the part that answers. None of them: it is on a page of the maker, which nobody wrote down.
     talks: &'static [(u16, u16)],
     way: Way,
     /// Minutes between two questions, once it has told its level.
@@ -185,6 +185,29 @@ const PRODUCTS: &[Product] = &[
         way: Way::Feature(91),
         every: 1,
         ask: makers::razer_mouse,
+    },
+    // It is made for any mouse, and only knows its own name.
+    Product {
+        id: "razer-hyperpolling",
+        name: "Razer HyperPolling",
+        kind: DeviceKind::Mouse,
+        receivers: &["vid_1532&pid_00b3&mi_00"],
+        cables: &[],
+        talks: &[(1, 2)],
+        way: Way::Feature(91),
+        every: 1,
+        ask: makers::razer_mouse,
+    },
+    Product {
+        id: "hyperx-cloud-alpha",
+        name: "HyperX Cloud Alpha Wireless",
+        kind: DeviceKind::Headphones,
+        receivers: &["vid_03f0&pid_098d"],
+        cables: &[],
+        talks: &[],
+        way: Way::Ask(4),
+        every: 1,
+        ask: makers::hyperx_alpha,
     },
 ];
 
@@ -373,7 +396,7 @@ impl Hid {
                 Way::Listen(least) => (GENERIC_READ.0, c.InputReportByteLength >= least),
                 Way::Feature(len) => (0, c.FeatureReportByteLength == len),
             };
-            if !ok || !long || !talks.contains(&(c.UsagePage, c.Usage)) {
+            if !ok || !long || !(talks.contains(&(c.UsagePage, c.Usage)) || talks.is_empty() && c.UsagePage >= 0xff00) {
                 return None;
             }
             Some(Hid {
