@@ -2370,7 +2370,9 @@ impl App {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
             let search = &self.st.cfg.search;
-            jobs::apps(&self.link, search.folders);
+            // A pinned folder is opened with the apps it has now, whether the list shows folders or not.
+            let pinned = self.st.start_pins().folders().any(|f| f.windows);
+            jobs::apps(&self.link, search.folders || pinned);
         }
     }
     /// Look at the apps again in `ms`, and twice more: Windows takes some seconds to put a new shortcut into its own

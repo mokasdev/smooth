@@ -132,9 +132,8 @@ pub fn sort_into_folders(apps: &mut [App]) {
             if f.file_type().is_ok_and(|t| t.is_dir()) {
                 if depth < 5 && !skip.contains(&p) {
                     // Windows shows one level: what is in a folder of a folder is in the first one.
-                    let name = folder.map(|(name, _)| name.to_string()).or_else(|| shown(&p));
-                    let inside = name.as_deref().map(|name| (name, p.as_path()));
-                    walk(&p, inside, depth + 1, shown, skip, out);
+                    let name = if folder.is_none() { shown(&p) } else { None };
+                    walk(&p, folder.or(name.as_deref().map(|name| (name, p.as_path()))), depth + 1, shown, skip, out);
                 }
             } else if p.extension().is_some_and(|e| ["lnk", "url", "appref-ms"].iter().any(|x| e.eq_ignore_ascii_case(x))) {
                 out.extend(shown(&p).map(|n| (n, folder.map(|(name, at)| (name.to_string(), at.to_string_lossy().into_owned())))));

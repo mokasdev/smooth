@@ -141,9 +141,10 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::AppsFolder(name) => {
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::AppFolder(name.clone()))];
-            // The place is only known when every shortcut of the folder was found in the same one.
-            if let Some(app) = st.apps.iter().find(|a| &a.folder == name && !a.folder_path.is_empty() && std::path::Path::new(&a.folder_path).is_dir()) {
-                v.push(i(g::FOLDER, tr("Open folder location"), Act::Url(app.folder_path.clone())));
+            // Folders of one name are shown as one; then there is no single place to open.
+            let apps = super::start::folder_apps(st, name).unwrap_or_default();
+            if let Some(at) = apps.first().map(|a| &a.folder_path).filter(|at| apps.iter().all(|a| a.folder_path == **at) && std::path::Path::new(at).is_dir()) {
+                v.push(i(g::FOLDER, tr("Open folder location"), Act::Url(at.clone())));
             }
             if st.start_pins().windows_folder(name).is_some() {
                 v.push(i(g::UNPIN, tr("Unpin"), Act::AppsFolderPin(name.clone(), false)));
@@ -600,8 +601,9 @@ mod tests {
     #[test]
     fn a_folder_of_all_apps_opens_and_shows_where_it_is() {
         let mut st = crate::ui::tests::state();
-        let at = |name: &str, folder_path: &str| smooth_platform::apps::App { name: name.into(), folder: "Tools".into(), folder_path: folder_path.into(), ..Default::default() };
-        st.apps = vec![at("Alpha", ""), at("Beta", r"C:\SmoothNoSuchFolder")];
+        st.cfg.search.folders = true;
+        let at = |name: &str, folder_path: &str| smooth_platform::apps::App { id: name.into(), name: name.into(), folder: "Tools".into(), folder_path: folder_path.into(), ..Default::default() };
+        st.apps = vec![at("Alpha", r"C:\SmoothNoSuchFolder"), at("Beta", r"C:\SmoothNoSuchFolder")];
         let ctx = crate::ui::tests::screen(1080.0);
         let shown = |st: &State| items(st, ctx, &Menu::AppsFolder("Tools".into())).into_iter().flatten().map(|i| (i.label, i.act)).collect::<Vec<_>>();
         let v = shown(&st);
@@ -612,6 +614,10 @@ mod tests {
         assert!(matches!(&v[1].1, Act::AppsFolderPin(name, true) if name == "Tools"));
         let there = std::env::temp_dir().to_string_lossy().into_owned();
         st.apps[1].folder_path = there.clone();
+        assert_eq!(shown(&st).len(), 2, "two places are none");
+        st.apps[0].folder_path = String::new();
+        assert_eq!(shown(&st).len(), 2, "nor is one that is not certain");
+        st.apps[0].folder_path = there.clone();
         let v = shown(&st);
         assert_eq!(v.len(), 3, "with a place that is there, the folder can be opened where it is");
         assert_eq!(v[1].0, tr("Open folder location"));

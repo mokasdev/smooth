@@ -46,10 +46,17 @@ pub fn cols(st: &State, folder: bool) -> usize {
         shape(st).0
     }
 }
-/// The apps listed below the pins. What only uninstalls one is left to the search.
+/// The apps that may be listed. What only uninstalls one is left to the search.
+fn shown(st: &State) -> Vec<&smooth_platform::apps::App> {
+    st.apps.iter().filter(|a| !a.uninstalls && !st.cfg.search.hidden.contains(&a.id)).collect()
+}
+/// The apps listed below the pins.
 fn listed(st: &State) -> Vec<&smooth_platform::apps::App> {
-    let s = &st.cfg.search;
-    st.apps.iter().filter(|a| s.all_apps && !a.uninstalls && !s.hidden.contains(&a.id)).collect()
+    if st.cfg.search.all_apps {
+        shown(st)
+    } else {
+        vec![]
+    }
 }
 /// The apps with the most screen time that are not among the pins above them anyway: one row.
 fn used(st: &State) -> Vec<&smooth_platform::apps::App> {
@@ -78,28 +85,26 @@ fn cells_of(st: &State, all: &[&smooth_platform::apps::App]) -> Vec<Cell> {
 fn alone(all: &[&smooth_platform::apps::App]) -> Vec<Cell> {
     (0..all.len()).map(Cell::App).collect()
 }
-/// The places in `listed` of the apps in the folder with this name, grouped as in the list.
-/// This is also what a pinned folder of the Windows menu opens, in the list view too.
-fn folder_members(st: &State, name: &str) -> Option<Vec<usize>> {
-    if !st.cfg.search.folders {
+/// The apps in the folder of the Windows menu with this name, grouped as in the list. A pinned one is there without
+/// that list or its folders too, and falls back on the apps it was pinned with.
+pub fn folder_apps<'a>(st: &'a State, name: &str) -> Option<Vec<&'a smooth_platform::apps::App>> {
+    let pins = st.start_pins();
+    let pinned = pins.windows_folder(name);
+    if pinned.is_none() && !(st.cfg.search.all_apps && st.cfg.search.folders) {
         return None;
     }
-    let all = listed(st);
+    let all = shown(st);
     let apps: Vec<(&str, &str)> = all.iter().map(|a| (a.name.as_str(), a.folder.as_str())).collect();
-    applist::grid(&apps).into_iter().find_map(|c| match c {
-        Cell::Folder { name: n, apps } if n == name => Some(apps),
+    let now = applist::grid(&apps).into_iter().find_map(|c| match c {
+        Cell::Folder { name: n, apps } if n == name => Some(apps.into_iter().map(|i| all[i]).collect()),
         _ => None,
-    })
+    });
+    now.or_else(|| Some(pinned?.apps.iter().filter_map(|id| st.apps.iter().find(|a| a.id == *id)).collect()))
 }
-/// The ids of the apps in the folder with this name, for pinning it as it is now.
-pub fn folder_app_ids(st: &State, name: &str) -> Vec<String> {
-    let all = listed(st);
-    folder_members(st, name).map_or_else(Vec::new, |apps| apps.iter().map(|&i| all[i].id.clone()).collect())
-}
-/// The folder of all apps the grid is inside, with the places of its apps in `listed`.
-fn open_folder(st: &State) -> Option<(String, Vec<usize>)> {
-    let name = st.apps_folder.as_ref()?;
-    folder_members(st, name).map(|apps| (name.clone(), apps))
+/// The folder of the Windows menu that Start is inside, with its apps.
+fn open_folder(st: &State) -> Option<(&str, Vec<&smooth_platform::apps::App>)> {
+    let name = st.apps_folder.as_deref()?;
+    Some((name, folder_apps(st, name)?))
 }
 fn row_height(r: &Row) -> f32 {
     if matches!(r, Row::Letter(_)) {
@@ -111,8 +116,7 @@ fn row_height(r: &Row) -> f32 {
 /// The letters all apps begin with, and how far down each of them is.
 pub fn letters(st: &State) -> Vec<(char, f32)> {
     if let Some((_, apps)) = open_folder(st) {
-        let all = listed(st);
-        return applist::letters(apps.iter().map(|&i| all[i].name.as_str())).into_iter().map(|(l, i)| (l, APPS_FOLDER_HEAD + (i / cols(st, false)) as f32 * TILE)).collect();
+        return applist::letters(apps.iter().map(|a| a.name.as_str())).into_iter().map(|(l, i)| (l, APPS_FOLDER_HEAD + (i / cols(st, false)) as f32 * TILE)).collect();
     }
     let mut y = pins_height(st, usize::MAX) + used_height(st) + files_height(st) + HEADING;
     match st.cfg.search.apps_as {
@@ -409,22 +413,12 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
 fn apps_folder_body(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let Some((name, apps)) = open_folder(st) else { return };
-    let all = listed(st);
     let mut head = a.cut_top(36.0);
     ui.icon_button(head.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::AppFolderBack);
     head.cut_left(8.0);
-    ui.text(&name, head, 15.0, 600, c.text);
+    ui.text(name, head, 15.0, 600, c.text);
     a.cut_top(APPS_FOLDER_HEAD - 36.0);
-    let cols = cols(st, false);
-    for row in apps.chunks(cols) {
-        for (&at, r) in row.iter().zip(a.cut_top(TILE).columns(cols, 0.0)) {
-            let app = all[at];
-            let q = r.inset(4.0, 3.0);
-            ui.spot(q, &app.name, 16.0, Act::Launch(app.id.clone())).alt = Act::Open(What::Menu(Menu::StartApp(app.id.clone())));
-            app_icon(ui, tile_icon(q), &app.id);
-            tile_name(ui, r, &app.name);
-        }
-    }
+    tiles(ui, &mut a, &apps, &alone(&apps));
 }
 
 pub fn body(ui: &mut Ui) {
@@ -707,12 +701,20 @@ mod tests {
         assert_eq!(letters(&st), [('C', top), ('E', top), ('T', top)]);
         assert_eq!(list_height(&st), HEADING + TILE);
         st.apps_folder = Some("Tools".into());
-        assert_eq!(open_folder(&st), Some(("Tools".into(), vec![1, 3, 0])));
+        let inside = |st: &State| open_folder(st).map(|(_, apps)| apps.iter().map(|a| a.id.clone()).collect::<Vec<_>>());
+        assert_eq!(inside(&st).unwrap(), ["Alpha", "Beta", "Delta"], "pinning takes the apps as they are shown in the folder");
         assert_eq!(list_height(&st), APPS_FOLDER_HEAD + TILE);
         assert_eq!(letters(&st)[2], ('D', APPS_FOLDER_HEAD));
-        assert_eq!(folder_app_ids(&st, "Tools"), ["Alpha", "Beta", "Delta"], "pinning takes the apps as they are shown in the folder");
         st.cfg.search.folders = false;
-        assert_eq!(open_folder(&st), None, "without folders there is no folder to be inside");
+        assert_eq!(inside(&st), None, "without folders there is no folder to be inside");
+        let mut pins = smooth_core::start::StartPins::default();
+        pins.set_windows_folder("Tools", &["Alpha".into(), "Delta".into()], true);
+        st.cfg.bar.start_pins = Some(pins);
+        st.cfg.search.all_apps = false;
+        assert_eq!(inside(&st).unwrap(), ["Alpha", "Beta", "Delta"], "a pinned one opens without the list and its folders");
+        assert_eq!(list_height(&st), APPS_FOLDER_HEAD + TILE);
+        st.apps.iter_mut().for_each(|a| a.folder.clear());
+        assert_eq!(inside(&st).unwrap(), ["Alpha", "Delta"], "and with what it was pinned with while the folders are not known");
     }
 
     #[test]

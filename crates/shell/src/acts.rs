@@ -265,7 +265,8 @@ impl App {
             }
             Act::AppFolderBack => self.show_apps_folder(None),
             Act::AppsFolderPin(name, on) => {
-                let apps = if on { crate::views::start::folder_app_ids(&self.st, &name) } else { Vec::new() };
+                let apps = crate::views::start::folder_apps(&self.st, &name).filter(|_| on).unwrap_or_default();
+                let apps: Vec<String> = apps.iter().map(|a| a.id.clone()).collect();
                 self.arrange(|p| {
                     p.set_windows_folder(&name, &apps, on);
                 });
