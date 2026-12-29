@@ -99,6 +99,9 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
     }
     /// Text in the space `like` would take, so that the island does not twitch with every digit.
     fn sized(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color) {
+        self.seated(s, like, size, weight, col, Align::Left);
+    }
+    fn seated(&mut self, s: &str, like: &str, size: f32, weight: u16, col: Color, align: Align) {
         if self.down {
             // Smaller, if it has to be, but with the same height.
             let fit = (self.h - 7.0) / self.wide(s, size, weight).max(self.wide(like, size, weight)).max(1.0);
@@ -109,7 +112,7 @@ impl<'u, 'a, 'p> Flow<'u, 'a, 'p> {
         self.add(w, |ui, r| {
             // Each in the middle of the island, two sizes next to each other could be a pixel apart. What is bigger stands alone.
             let up = if size < 14.0 { sh.baseline(s, size, weight) - sh.baseline("0", 13.0, 400) } else { 0.0 };
-            ui.text(s, r.offset(0.0, -up), size, weight, col)
+            ui.p.text(s, r.offset(0.0, -up), Ui::style(size, weight, col, align))
         });
     }
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
@@ -728,11 +731,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             if let Some(l) = st.keyboard.layout() {
                 chunk(f, tr("Keyboard language"), l.name.clone(), Some(l.name.clone()), Act::Open(What::Menu(Menu::Keyboard)), &mut |f| {
-                    // As wide as the widest of them, so that the clock stays where it is.
-                    let sign = st.keyboard.sign.unwrap_or(&l.short);
-                    let widest = st.keyboard.layouts.iter().map(|l| l.short.as_str()).max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600))).unwrap_or("");
-                    let w = f.wide(sign, 12.5, 600).max(f.wide(widest, 12.5, 600)).ceil() + 1.0;
-                    f.add(w, |ui, r| ui.center(sign, r, 12.5, 600, c.dim));
+                    // As wide as the widest of all it can say, so that the clock stays where it is.
+                    let all = st.keyboard.layouts.iter().flat_map(|l| smooth_core::keyboard::signs(l.id).iter().copied().chain([l.short.as_str()]));
+                    let widest = all.max_by(|a, b| f.wide(a, 12.5, 600).total_cmp(&f.wide(b, 12.5, 600)));
+                    f.seated(st.keyboard.sign.unwrap_or(&l.short), widest.unwrap_or(""), 12.5, 600, c.dim, Align::Center);
                 });
             }
             let rings = if st.cfg.status.devices { rings(&st.devices) } else { vec![] };
@@ -1650,10 +1652,13 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
 /// round as it gets: the pill lies down for it, unless something is open there.
 fn brief(f: &mut Flow, st: &State, what: Pill) {
     let c = f.c;
-    let level = |f: &mut Flow, glyph: char, v: f32| {
+    let level = |f: &mut Flow, icon: IconRef, v: f32| {
         f.add(PILL_H, |ui, r| {
             ui.p.ring(r.cx(), r.cy(), 16.0, 2.6, v, c.accent, c.track);
-            ui.p.icon(glyph, r, 15.0, c.text);
+            match icon {
+                IconRef::Glyph(glyph) => ui.p.icon(glyph, r, 15.0, c.text),
+                icon => ui.picture(&icon, r.center(18.0, 18.0)),
+            }
         })
     };
     let sign = |f: &mut Flow, glyph: char| f.add(PILL_H, |ui, r| ui.p.icon(glyph, r, 17.0, c.dim));
@@ -1745,8 +1750,11 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             let Some(t) = &st.toast else { return };
             f.add(PILL_H, |ui, r| super::note::face(ui, t, r));
         }
-        Pill::Volume => level(f, volume_glyph(st), st.louder.as_ref().map_or(if st.sound.muted { 0.0 } else { st.sound.volume }, |l| if l.muted { 0.0 } else { l.volume })),
-        Pill::Light => level(f, g::SUN, st.light.map_or(0.0, |l| l.level)),
+        Pill::Volume => match &st.louder {
+            Some(l) => level(f, IconRef::App(l.app.clone()), if l.muted { 0.0 } else { l.volume }),
+            None => level(f, IconRef::Glyph(volume_glyph(st)), if st.sound.muted { 0.0 } else { st.sound.volume }),
+        },
+        Pill::Light => level(f, IconRef::Glyph(g::SUN), st.light.map_or(0.0, |l| l.level)),
         Pill::Keyboard => {
             let l = st.keyboard.layout().map_or("", |l| &l.short);
             f.add(PILL_H, |ui, r| ui.center(l, r, 14.0, 600, c.text));
@@ -1925,6 +1933,49 @@ mod tests {
         assert_eq!((desk_name(&st, 0), desk_name(&st, 1)), ("Desktop 1".into(), "2 · Work".into()));
     }
 
+    #[test]
+    fn the_volume_of_an_app_has_its_picture_also_in_the_ring() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        st.louder = Some(("player".into(), 0.4));
+        st.cfg.pill.at_rest = AtRest::Dot;
+        // An upright bar has the ring only where the pill cannot lie down.
+        for (edge, no_place, ring) in [(Edge::Bottom, None, true), (Edge::Left, Some(ctx.monitor), true), (Edge::Left, None, false)] {
+            st.cfg.bar.edge = edge;
+            st.no_place.set(no_place);
+            let size = size(&st, &easel.gfx.shared, ctx, Island::Pill);
+            assert_eq!(size.0 == PILL_H, ring, "{edge:?}");
+            easel.draw(&st, ctx, size, |ui| draw(ui, Island::Pill));
+            assert!(st.wanted.borrow_mut().drain().any(|k| k == "player"), "{edge:?}");
+        }
+    }
+    #[test]
+    fn the_sign_of_an_input_method_moves_no_neighbour() {
+        use super::*;
+        use smooth_core::keyboard::Layout;
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        let one = |id, short: &str| Layout { id, short: short.into(), ..Default::default() };
+        for (id, short, signs) in [(0x0412_0412, "KO", ["가", "A"]), (0x0411_0411, "I", ["あ", "A"]), (0x0804_0804, "I", ["中", "英"])] {
+            st.keyboard = smooth_platform::keyboard::Now { layouts: vec![one(id, short), one(0x0409_0409, "I")], id, ..Default::default() };
+            for edge in [Edge::Bottom, Edge::Left] {
+                st.cfg.bar.edge = edge;
+                let mut all = [None, Some(signs[0]), Some(signs[1])].map(|sign| {
+                    st.keyboard.sign = sign;
+                    let mut f = Flow::new(None, &sh, &st, ctx, Island::Status);
+                    island(&mut f, &st, ctx, Island::Status);
+                    f.drawn
+                });
+                assert!(all[0] == all[1] && all[1] == all[2], "{short} {edge:?}");
+                let first = all[0].remove(0);
+                assert!(edge == Edge::Bottom || (first.w, first.h) == (H, (12.5f32 * 1.2).ceil()), "{first:?}");
+            }
+        }
+    }
     #[test]
     fn temperatures_follow_the_chosen_units() {
         use super::*;

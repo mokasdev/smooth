@@ -19,9 +19,12 @@ pub enum Desktop {
     Back(Vec<isize>),
 }
 /// `open` are the windows in sight, front to back. `away` are those put away before that are still away; it is updated.
-pub fn show_desktop(away: &mut Vec<isize>, open: &[isize]) -> Desktop {
+/// `here`: whether one is on the virtual desktop that is shown. The others wait until theirs is.
+pub fn show_desktop(away: &mut Vec<isize>, open: &[isize], here: impl Fn(isize) -> bool) -> Desktop {
     if open.is_empty() {
-        return Desktop::Back(std::mem::take(away).into_iter().rev().collect());
+        let (back, others): (Vec<_>, Vec<_>) = std::mem::take(away).into_iter().partition(|h| here(*h));
+        *away = others;
+        return Desktop::Back(back.into_iter().rev().collect());
     }
     away.retain(|h| !open.contains(h));
     away.splice(0..0, open.iter().copied());
@@ -437,13 +440,25 @@ mod tests {
     #[test]
     fn show_desktop_brings_back_what_it_put_away() {
         let mut away = vec![];
-        assert_eq!(show_desktop(&mut away, &[1, 2]), Desktop::Clear(vec![1, 2]));
-        assert_eq!(show_desktop(&mut away, &[]), Desktop::Back(vec![2, 1]));
-        assert_eq!(show_desktop(&mut away, &[]), Desktop::Back(vec![]));
+        let mut show_desktop = |open: &[isize]| show_desktop(&mut away, open, |_| true);
+        assert_eq!(show_desktop(&[1, 2]), Desktop::Clear(vec![1, 2]));
+        assert_eq!(show_desktop(&[]), Desktop::Back(vec![2, 1]));
+        assert_eq!(show_desktop(&[]), Desktop::Back(vec![]));
         // One opened meanwhile goes in front of those already away.
-        show_desktop(&mut away, &[1, 2]);
-        assert_eq!(show_desktop(&mut away, &[3]), Desktop::Clear(vec![3]));
-        assert_eq!(show_desktop(&mut away, &[]), Desktop::Back(vec![2, 1, 3]));
+        show_desktop(&[1, 2]);
+        assert_eq!(show_desktop(&[3]), Desktop::Clear(vec![3]));
+        assert_eq!(show_desktop(&[]), Desktop::Back(vec![2, 1, 3]));
+    }
+    #[test]
+    fn show_desktop_leaves_the_windows_of_other_desktops_for_later() {
+        let mut away = vec![];
+        let (first, second) = (|h: isize| h < 10, |h: isize| h >= 10);
+        show_desktop(&mut away, &[1, 2], first);
+        assert_eq!(show_desktop(&mut away, &[], second), Desktop::Back(vec![]));
+        assert_eq!(show_desktop(&mut away, &[11], second), Desktop::Clear(vec![11]));
+        assert_eq!(show_desktop(&mut away, &[], second), Desktop::Back(vec![11]));
+        assert_eq!(show_desktop(&mut away, &[], first), Desktop::Back(vec![2, 1]));
+        assert!(away.is_empty());
     }
 
     #[test]

@@ -63,6 +63,15 @@ pub fn sign(id: isize, on: bool, mode: u32) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// All that `sign` can say for it.
+pub fn signs(id: isize) -> &'static [&'static str] {
+    match id & 0x3FF {
+        0x04 => &["中", "英"],
+        0x11 => &["あ", "ア", "A"],
+        0x12 => &["가", "A"],
+        _ => &[],
+    }
+}
 
 /// The one `by` places further, round and round. One that is not in the list counts as the first.
 pub fn next(ids: &[isize], now: isize, by: i32) -> Option<isize> {
@@ -106,6 +115,11 @@ mod tests {
         assert_eq!([sign(zh, true, 1), sign(zh, true, 0), sign(zh, false, 1)], [Some("中"), Some("英"), Some("英")]);
         assert_eq!([sign(ja, true, 9), sign(ja, true, 11), sign(ja, false, 9)], [Some("あ"), Some("ア"), Some("A")]);
         assert_eq!([sign(ko, true, 1), sign(ko, true, 0), sign(pl, true, 1)], [Some("가"), Some("A"), None]);
+        for id in [zh, ja, ko, pl] {
+            let mut all: Vec<_> = [(true, 1), (true, 3), (true, 0), (false, 1)].into_iter().filter_map(|(on, mode)| sign(id, on, mode)).collect();
+            all.dedup();
+            assert_eq!(all, signs(id));
+        }
         // Taiwan and Hong Kong write Chinese too. The numbers of keyboards are negative now and then.
         assert!(writes_two_ways(0x0404_0404) && writes_two_ways(0xE020_0411u32 as i32 as isize) && !writes_two_ways(pl));
     }

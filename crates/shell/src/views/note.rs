@@ -18,7 +18,7 @@ const MOST: f32 = 68.0;
 /// What it says, and where a click on it leads.
 pub fn whole(t: &Toast) -> (String, Act) {
     let act = match &t.to {
-        To::Sender | To::Flash | To::Timer(_) | To::Event(_) => Act::NoteOpen(t.note.id),
+        To::Sender | To::Flash | To::Timer(_) | To::Event(_) | To::Sample => Act::NoteOpen(t.note.id),
         To::Thread(id) => Act::Agent(id.clone()),
         To::File(p) if smooth_core::downloads::starts_something(p) => Act::Reveal(p.clone()),
         To::File(p) => Act::Url(p.clone()),

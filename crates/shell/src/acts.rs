@@ -109,8 +109,8 @@ impl App {
     fn clear_desktop(&mut self) {
         let here = |h: isize| wins::exists(h) && !wins::elsewhere(h);
         let open: Vec<isize> = self.st.wins.iter().map(|w| w.hwnd).filter(|h| here(*h) && !wins::minimized(*h)).collect();
-        self.away.retain(|h| here(*h) && wins::minimized(*h));
-        match show_desktop(&mut self.away, &open) {
+        self.away.retain(|h| wins::exists(*h) && wins::minimized(*h));
+        match show_desktop(&mut self.away, &open, here) {
             Desktop::Clear(all) => all.into_iter().for_each(wins::minimize),
             Desktop::Back(all) => {
                 let front = all.last().copied();
@@ -514,8 +514,14 @@ impl App {
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
-            // `say` only fills the place a new one would take: nothing is kept, and quiet does not stop it.
-            Act::TestNotification => self.say(tr("Test notification"), tr("Shows a sample using your current settings")),
+            // `say` keeps nothing, and quiet does not stop it. Something real that is there is sample enough.
+            Act::TestNotification if self.st.has_news() => {}
+            Act::TestNotification => {
+                self.say(tr("Test notification"), tr("Shows a sample using your current settings"));
+                if let Some(t) = &mut self.st.toast {
+                    t.to = To::Sample;
+                }
+            }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy_code(&c.digits) {

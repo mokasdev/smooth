@@ -487,7 +487,7 @@ impl App {
     pub fn shot_expires(&mut self) {
         let now = Instant::now();
         let Some(s) = self.st.shot.filter(|s| s.until <= now) else { return };
-        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _)));
+        let looking = self.panel() == Some(&What::Shot) || self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) && !self.over_toast();
         if looking {
             self.st.shot = Some(Shot { until: now + LINGER, ..s });
         } else {

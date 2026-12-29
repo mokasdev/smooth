@@ -85,6 +85,8 @@ pub enum Tick {
     StartGroup,
     /// The pointer left a preview.
     Unhover,
+    /// A menu or a drag that kept a preview open is over, and the pointer may have left it meanwhile.
+    Strayed,
     /// Nothing has come of what was started.
     Passing,
     /// Put what was chosen where the user was writing.
@@ -342,6 +344,8 @@ pub struct App {
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
     pub soft: bool,
+    /// A menu or a drag keeps that panel open for now.
+    kept: bool,
     /// Whose keyboard it was before a panel took it.
     pub before: isize,
     active: bool,
@@ -543,6 +547,7 @@ impl App {
             focus: None,
             focus_name: String::new(),
             soft: false,
+            kept: false,
             before: 0,
             passing: None,
             active: false,
@@ -731,6 +736,11 @@ impl App {
         }
         if self.peeked.is_some_and(|h| !self.looks_at(h)) {
             self.end_peek();
+        }
+        // Whatever has ended it: a click, a key, or somebody else who took the pointer.
+        let kept = self.soft && self.keeps();
+        if std::mem::replace(&mut self.kept, kept) && self.soft && !kept {
+            self.later(Tick::Strayed, if self.touched.is_some() { crate::input::RESTS.as_millis() as u64 } else { 260 });
         }
         let now = Instant::now();
         let mut next = None::<Instant>;
@@ -1008,7 +1018,7 @@ impl App {
                 let now = Instant::now();
                 // A notification stays while it is pointed at, whether on a card or in the pill.
                 let over_note = matches!(self.hover, Some((_, Slot::Note, _)));
-                let over_pill = matches!(self.hover, Some((h, Slot::Bar(Island::Pill), _)) if self.screens.iter().any(|s| s.input == h && self.st.pill(s.m.id) == Pill::Toast));
+                let over_pill = self.over_toast();
                 if let Some(t) = &mut self.st.toast {
                     if over_note || over_pill {
                         t.until = t.until.max(now + Duration::from_secs(1));
@@ -1097,7 +1107,12 @@ impl App {
                 }
             }
             Tick::Unhover => {
-                if self.soft && self.shown.menu.is_none() && matches!(self.grab, crate::input::Grab::None) {
+                if self.soft && !self.keeps() {
+                    self.close(false);
+                }
+            }
+            Tick::Strayed => {
+                if self.soft && !self.keeps() && !self.dropping && !self.point_anew() {
                     self.close(false);
                 }
             }
@@ -1973,9 +1988,7 @@ impl App {
             }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
-                    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
-                    crate::search::sort(&mut st.results);
+                    self.reveal |= crate::search::add_files(st, &v);
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -2577,8 +2590,8 @@ impl App {
         if q.trim().is_empty() {
             return;
         }
-        self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
-        self.st.selected = self.st.selected.min(self.st.results.len().saturating_sub(1));
+        let v = crate::search::refresh(&self.st, &q, &self.st.results);
+        self.reveal |= crate::search::replace(&mut self.st, v);
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
@@ -3062,6 +3075,10 @@ impl App {
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
+    /// A panel does not leave with the pointer while a menu is open or something is held.
+    fn keeps(&self) -> bool {
+        self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None)
+    }
     /// Say which of the tiles are being looked at. Nobody reads anything for the others.
     fn watch(&mut self, panel: Option<&What>) {
         let main = matches!(panel, Some(What::Quick(Quick::Main)));
@@ -3348,6 +3365,12 @@ impl App {
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) || self.shared()
+    }
+    /// Whether the pointer rests on the notification in the pill, and not on a panel that has taken the place of the pill.
+    pub fn over_toast(&self) -> bool {
+        let Some((h, Slot::Bar(Island::Pill), _)) = self.hover else { return false };
+        let pill = |s: &Overlay| s.surface(Slot::Bar(Island::Pill)).is_some_and(|p| p.what == What::Island(Island::Pill));
+        self.screens.iter().any(|s| s.input == h && pill(s) && self.st.toast_in_pill(s.m.id))
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {

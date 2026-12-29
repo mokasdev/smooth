@@ -462,6 +462,17 @@ impl App {
         }
     }
 
+    /// Look again where the pointer is: nobody told while something else had it. Returns whether it is on what leaves with it.
+    pub fn point_anew(&mut self) -> bool {
+        let (x, y) = self.pointer();
+        let on = util::monitor_at(x, y);
+        let Some(n) = self.screens.iter().position(|s| s.m.id == on) else { return false };
+        let at = self.screens[n].desktop_point(x, y);
+        let hit = self.screens[n].hit(&self.st, at.0, at.1);
+        self.point(n, hit.map(|_| at));
+        hit.is_some_and(|h| stays_with(self.panel(), h.0))
+    }
+
     fn may_peek(&self) -> bool {
         self.st.cfg.bar.peek && !self.run.hands_off && self.shown.menu.is_none() && matches!(self.grab, Grab::None)
     }
@@ -533,7 +544,7 @@ impl App {
         // The pictures of its windows are what one points at an app for.
         let rest = if calling { 1000 } else { [450, 250][windows.is_some() as usize] };
         if self.soft {
-            let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.panel().and_then(crate::overlay::panel_owner) == Some(i)));
+            let over_it = hit.is_some_and(|h| stays_with(self.panel(), h.1));
             match (&windows, self.panel()) {
                 (Some(a), Some(What::Windows(b))) if a == b => self.cancel(Tick::Unhover),
                 // From one app to the next without waiting.
@@ -742,6 +753,7 @@ impl App {
                 Grab::Text(*f, slot)
             }
             _ => {
+                self.st.chosen = true;
                 if button == Button::Left && matches!(slot, Slot::Bar(_)) {
                     self.squeeze(n, slot, true);
                 }
@@ -1455,7 +1467,7 @@ impl App {
         self.st.drafts[&f].text != before
     }
     pub fn ime(&mut self, ime: win::Ime) {
-        if self.shown.menu.is_some() {
+        if !takes_text(self.shown.menu.as_ref().map(|m| &m.what)) {
             return;
         }
         if self.st.field.is_none() {
@@ -1489,7 +1501,7 @@ impl App {
         if self.key_used || c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
             return;
         }
-        if let Some(m) = self.shown.menu.as_ref().filter(|m| m.what != What::Menu(Menu::Fonts)) {
+        if let Some(m) = self.shown.menu.as_ref().filter(|m| !takes_text(Some(&m.what))) {
             let (letters, monitor) = (m.what == What::Menu(Menu::Letters), m.monitor);
             let l = c.to_uppercase().next().unwrap_or(c);
             if letters && crate::views::start::letters(&self.st).iter().any(|x| x.0 == l) {
@@ -1513,7 +1525,7 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
-                (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
+                (self.st.results, self.st.selected, self.st.chosen) = (crate::search::results(&self.st, self.st.draft(f)), 0, false);
                 self.reveal = true;
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
@@ -1626,7 +1638,7 @@ impl App {
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
                 let n = self.st.results.len();
                 if n > 0 {
-                    self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
+                    (self.st.selected, self.st.chosen) = ((self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n, true);
                     self.reveal = true;
                     self.dirty |= topic::SEARCH;
                 }
@@ -1807,6 +1819,7 @@ impl App {
         if self.st.field.is_some() && self.st.field != self.home_field() {
             self.set_field(None);
         }
+        self.st.chosen = true;
         self.show_focus(Some((self.screens[n].input, slot, p)));
     }
     pub fn show_focus(&mut self, f: Option<(isize, Slot, Place)>) {
@@ -2593,6 +2606,14 @@ fn at_end(t: &TextBox) -> bool {
     t.anchor == t.caret && t.caret == t.len()
 }
 
+/// Whether what is typed goes into a field while this menu is open. Only one of them has a field.
+fn takes_text(menu: Option<&What>) -> bool {
+    menu.is_none_or(|m| *m == What::Menu(Menu::Fonts))
+}
+/// Whether a panel that leaves with the pointer stays while that is there: on itself, or on the island it is about.
+fn stays_with(panel: Option<&What>, slot: Slot) -> bool {
+    slot == Slot::Pop || matches!(slot, Slot::Bar(i) if panel.and_then(crate::overlay::panel_owner) == Some(i))
+}
 /// The result and the button that opens it have the same action, but different roles.
 fn opens_result(act: &Act, role: Role, selected: usize) -> bool {
     role == Role::Button && matches!(act, Act::Result(i) if *i == selected)
@@ -2675,6 +2696,11 @@ mod tests {
         assert!(!opens_result(&Act::Result(1), Role::Radio(true), 1));
         assert!(!opens_result(&Act::Result(0), Role::Button, 1));
         assert!(opens_result(&Act::Result(1), Role::Button, 1));
+    }
+    #[test]
+    fn only_the_menu_with_a_field_takes_what_is_typed() {
+        assert!(takes_text(None) && takes_text(Some(&What::Menu(Menu::Fonts))));
+        assert!(![Menu::Letters, Menu::Bar, Menu::Keyboard].into_iter().any(|m| takes_text(Some(&What::Menu(m)))));
     }
 
     #[test]

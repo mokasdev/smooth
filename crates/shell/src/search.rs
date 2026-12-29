@@ -134,6 +134,8 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// The score of a search on the web, which is there for want of something better.
+const LAST: i32 = 40;
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
@@ -175,7 +177,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         }
     }
     let commands: [(&'static str, char, Act); 18] = [
-        ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
+        ("Settings", g::SETTINGS, Act::Open(What::Settings(st.settings_page))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
         ("Hibernate", g::HIBERNATE, Act::Session(Session::Hibernate)),
@@ -235,7 +237,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(q, tr("Open in the browser"), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(u), 940));
     }
     let (name, url) = st.cfg.search.web(q);
-    v.push(hit(q, &tr("Search with {}").replace("{}", name), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 40));
+    v.push(hit(q, &tr("Search with {}").replace("{}", name), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), LAST));
     sort(&mut v);
     v
 }
@@ -250,6 +252,28 @@ pub fn habit(h: &Hit) -> Option<&str> {
 }
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
+}
+/// Put what was found among the files into the results. Returns whether what is selected has moved.
+pub fn add_files(st: &mut State, files: &[smooth_platform::files::Hit]) -> bool {
+    let others = st.results.iter().filter(|h| !matches!(h.icon, IconRef::File(_))).cloned();
+    let mut v: Vec<Hit> = others.chain(files.iter().map(file_hit)).collect();
+    sort(&mut v);
+    replace(st, v)
+}
+/// Show these results instead. The same one stays selected, wherever it is now, unless nobody chose it and it is only the
+/// search on the web. Returns whether it has moved.
+pub fn replace(st: &mut State, v: Vec<Hit>) -> bool {
+    let same = |a: &Hit, b: &Hit| {
+        let other = matches!((&a.act, &b.act), (Act::Window(a), Act::Window(b)) if a != b);
+        !other && (&a.title, &a.sub, &a.icon, a.kind) == (&b.title, &b.sub, &b.icon, b.kind)
+    };
+    let was = st.selected;
+    let on = st.results.get(was);
+    let at = on.and_then(|h| v.iter().position(|n| same(h, n)));
+    let fallback = !st.chosen && on.is_some_and(|h| h.score == LAST && h.kind == tr("Web"));
+    st.selected = if fallback { 0 } else { at.unwrap_or(was.min(v.len().saturating_sub(1))) };
+    st.results = v;
+    st.selected != was
 }
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
@@ -350,6 +374,14 @@ mod tests {
             assert!(found.len() == 1 && results(&st, q)[0].title == name, "{q}");
         }
         assert!(!results(&st, "rkm").iter().any(|h| h.title == "Colours"), "letters here and there are not enough");
+    }
+    #[test]
+    fn our_own_settings_open_where_they_were_left() {
+        let mut st = state();
+        for page in [Page::General, Page::Look] {
+            st.settings_page = page;
+            assert!(results(&st, "settings").iter().any(|h| h.sub == smooth_core::APP && matches!(h.act, Act::Open(What::Settings(p)) if p == page)));
+        }
     }
     #[test]
     fn a_page_is_found_with_windows_in_front() {
@@ -473,6 +505,46 @@ mod tests {
     #[test]
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
+    }
+    #[test]
+    fn what_is_selected_stays_so_when_files_arrive_late() {
+        let mut st = state();
+        let win = |hwnd| smooth_platform::wins::Win { hwnd, title: "Report".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 };
+        st.wins = vec![win(1), win(2)];
+        st.results = results(&st, "report");
+        let file = |n: usize| smooth_platform::files::Hit { name: "report.txt".into(), path: format!(r"C:\{n}\report.txt"), folder: false };
+        let place = |st: &State, h: isize| st.results.iter().position(|r| matches!(r.act, Act::Window(w) if w == h)).unwrap();
+        st.selected = place(&st, 2);
+        add_files(&mut st, &[file(1)]);
+        assert_eq!(st.selected, place(&st, 2), "not the other window of that name");
+        let web = |st: &State| matches!(&st.results[st.selected].act, Act::Url(u) if u.starts_with("http"));
+        (st.selected, st.chosen) = (st.results.len() - 1, true);
+        assert!(web(&st) && add_files(&mut st, &[file(1), file(2)]) && web(&st));
+        st.selected = st.results.iter().position(|h| h.sub == r"C:\2").unwrap();
+        add_files(&mut st, &[file(3), file(2)]);
+        assert_eq!(st.results[st.selected].sub, r"C:\2");
+        add_files(&mut st, &[]);
+        assert!(st.selected < st.results.len());
+    }
+    #[test]
+    fn files_come_before_the_web_unless_that_was_chosen() {
+        let file = |n: usize| smooth_platform::files::Hit { name: "zzzz.txt".into(), path: format!(r"C:\{n}\zzzz.txt"), folder: false };
+        let first = |query: &str, chosen| {
+            let mut st = state();
+            st.results = results(&st, query);
+            st.chosen = chosen;
+            let title = st.results[0].title.clone();
+            let moved = add_files(&mut st, &[file(1), file(2)]);
+            (st.results[st.selected].title == title, st.selected, moved)
+        };
+        assert_eq!(first("zzzz", false), (false, 0, false));
+        assert_eq!(first("zzzz", true), (true, 2, true));
+        assert_eq!(first("notep", false), (true, 0, false));
+        // Another result that nobody chose stays selected below those that come later.
+        let mut st = state();
+        st.results = results(&st, "zzzz");
+        st.results.insert(0, hit("Something", "", IconRef::Glyph(g::APPS), "App", Act::None, LAST + 5));
+        assert!(add_files(&mut st, &[file(1)]) && st.results[st.selected].title == "Something");
     }
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {

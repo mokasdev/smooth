@@ -15,6 +15,7 @@ use windows::Devices::Radios::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Networking::Connectivity::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::NetworkManagement::IpHelper::{ConvertInterfaceGuidToLuid, GetIfEntry2, MIB_IF_ROW2};
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET};
 
@@ -42,7 +43,8 @@ pub struct Net {
     pub online: bool,
     /// Name of the connection; the network's name on Wi-Fi.
     pub name: String,
-    /// Name of the active Wi-Fi network even when a virtual or TUN adapter carries the default route.
+    /// Name of the Wi-Fi network behind a virtual adapter that carries the default route, such as that of a tunnel. `bars` are
+    /// its then.
     pub wifi_name: Option<String>,
     pub wireless: bool,
     /// 0–4.
@@ -226,30 +228,27 @@ fn watch_airplane(tx: Sender<Cmd>) {
 
 fn status(n: &mut Net) {
     (n.online, n.name, n.wifi_name, n.wireless, n.bars) = (false, String::new(), None, false, 0);
-    if let Ok(p) = NetworkInformation::GetInternetConnectionProfile() {
-        n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
-        n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
-        n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
-        n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
+    let bars = |p: &ConnectionProfile| p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
+    n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
+    n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
+    n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
+    n.bars = bars(&p);
+    if n.wireless || !p.NetworkAdapter().and_then(|a| a.NetworkAdapterId()).is_ok_and(is_virtual) {
+        return;
     }
-    if n.wireless && !n.name.is_empty() {
-        n.wifi_name = Some(n.name.clone());
-    } else if let Ok(all) = NetworkInformation::GetConnectionProfiles() {
-        for p in all {
-            if p.IsWlanConnectionProfile().unwrap_or(false) && p.GetNetworkConnectivityLevel().is_ok_and(|l| l != NetworkConnectivityLevel::None) {
-                if let Ok(name) = p.ProfileName() {
-                    let s = name.to_string();
-                    if !s.is_empty() {
-                        n.wifi_name = Some(s);
-                        if !n.wireless {
-                            n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+    let Ok(all) = NetworkInformation::GetConnectionProfiles() else { return };
+    let joined = |p: &ConnectionProfile| p.IsWlanConnectionProfile().unwrap_or(false) && p.GetNetworkConnectivityLevel().is_ok_and(|l| l != NetworkConnectivityLevel::None);
+    let wifi = all.into_iter().filter(joined).find_map(|p| Some((p.ProfileName().ok()?.to_string(), bars(&p))).filter(|w| !w.0.is_empty()));
+    if let Some((name, bars)) = wifi {
+        (n.wifi_name, n.bars) = (Some(name), bars);
     }
+}
+/// Whether an adapter is a program, not a device.
+fn is_virtual(adapter: GUID) -> bool {
+    const HARDWARE: u8 = 1;
+    let mut row = MIB_IF_ROW2::default();
+    unsafe { ConvertInterfaceGuidToLuid(&adapter, &mut row.InterfaceLuid).is_ok() && GetIfEntry2(&mut row).is_ok() && row.InterfaceAndOperStatusFlags._bitfield & HARDWARE == 0 }
 }
 
 struct Entry {
