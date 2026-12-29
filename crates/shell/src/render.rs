@@ -130,7 +130,15 @@ pub fn run(args: &[String]) -> Result<()> {
 
 /// Words made up for the picture.
 fn sing(st: &mut State) {
-    let words = ["Lamps along the harbour", "Swaying in the rain", "", "Somebody is humming", "Waiting for a train", "All the windows glowing", "Someone waves goodbye"];
+    let words = [
+        "Lamps along the harbour",
+        "Swaying in the rain",
+        "",
+        "Somebody is humming softly by the window as the last train rolls in",
+        "Waiting for a train",
+        "All the windows glowing",
+        "Someone waves goodbye",
+    ];
     st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line { at: 70.0 + 6.0 * i as f64, text: w.to_string() }).collect());
     st.cfg.pill.lyrics = true;
     if let Some(t) = &mut st.track {
@@ -893,6 +901,23 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                 }
                 if let Some(c) = o.caret {
                     p.fill(c, 0.8, st.pal.accent);
+                }
+                if let (Some(lyric), Some(track)) = (o.lyric, st.music()) {
+                    let now = track.now();
+                    let rtl = smooth_compose::reading::starts_rtl(&lyric.text);
+                    let width = p.area().w;
+                    let local = |r: Rect| if st.rtl { r.mirror(width) } else { r };
+                    p.mirror(st.rtl);
+                    for (row, start, end) in lyric.timed_rows() {
+                        let w = row.w * Lyric::fraction(now, start, end);
+                        if w > 0.0 {
+                            let x = if rtl { row.right() - w } else { row.x };
+                            p.clip(local(rect(x, row.y, w, row.h)));
+                            p.text(&lyric.text, local(lyric.r), lyric.style);
+                            p.unclip();
+                        }
+                    }
+                    p.mirror(false);
                 }
             });
             p.unclip();
