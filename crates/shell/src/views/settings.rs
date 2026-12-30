@@ -853,7 +853,7 @@ fn islands(l: &mut List) {
             return;
         }
         l.section(tr("On the bar of this screen"));
-        let corner = Some(Island::ShowDesktop).filter(|_| cfg.bar.has_corner());
+        let corner = cfg.bar.has_corner().then_some(Island::ShowDesktop);
         for i in cfg.bar.islands().filter(|i| *i != Island::Pill && (*i != Island::Tray || cfg.bar.has_tray())).chain(corner) {
             let (on, key) = (cfg.bar.is_on(i, &key), key.clone());
             let act = Act::Set(Rc::new(move |c: &mut Config| {

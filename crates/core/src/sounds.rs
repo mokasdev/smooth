@@ -40,7 +40,7 @@ fn readings(c: char) -> &'static [&'static str] {
         let all = miniz_oxide::inflate::decompress_to_vec(include_bytes!(concat!(env!("OUT_DIR"), "/pinyin"))).ok()?;
         let end = all.iter().position(|b| *b == 0)?;
         let text: &'static str = String::from_utf8(all[..end].to_vec()).ok()?.leak();
-        Some(Pinyin { readings: text.split('\n').map(|r| r.split_whitespace().collect()).collect(), letters: all[end + 1..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect() })
+        Some(Pinyin { readings: text.split('\n').map(|r| r.split_whitespace().collect()).collect(), letters: all[end + 1..].as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes).collect() })
     };
     let find = |all: &'static Pinyin| Some(all.readings.get(*all.letters.get((c as u32).checked_sub(FIRST)? as usize)? as usize)?.as_slice());
     if !han(c) {
