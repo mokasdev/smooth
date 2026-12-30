@@ -5,6 +5,7 @@
 use crate::effect::Effect;
 use crate::gfx::Gfx;
 use crate::painter::Bitmap;
+use crate::vector::go_v3;
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -60,8 +61,22 @@ pub struct Liquid {
     pub border: f32,
 }
 
+/// What the glass itself is like.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finish {
+    /// How solid the live blur is; at 0 there is none.
+    pub behind: f32,
+    /// More blur on top of that of Windows, in units of the interface.
+    pub sigma: f32,
+    pub saturation: f32,
+    /// From the top to the bottom.
+    pub tint: Vec<(f32, Color)>,
+    pub rim: Vec<(f32, Color)>,
+}
+
 pub struct GlassStyle {
     pub backdrop: Backdrop,
+    pub finish: Finish,
     /// None at all, if nobody wants one.
     shadow: Option<CompositionNineGridBrush>,
     shadow_reach: f32,
@@ -76,12 +91,14 @@ pub struct GlassStyle {
 
 impl GlassStyle {
     /// `round`: 1 for a shadow of round corners, 0 for one of square ones. `way`: where it falls, `(0, 1)` is down.
-    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round): (f32, f32), way: (f32, f32)) -> Result<GlassStyle> {
+    pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round): (f32, f32), way: (f32, f32), finish: Finish) -> Result<GlassStyle> {
+        let live_mode = matches!(backdrop, Backdrop::Live);
+        let clear = live_mode && finish.behind < 1.0;
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale * round).round());
         let make = || -> Result<CompositionNineGridBrush> {
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
-            let px = shadow_pixels(n, reach, corner, strength);
+            let px = shadow_pixels(n, reach, corner, strength, clear);
             let layer = gfx.layer()?;
             layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
             layer.stretch()?;
@@ -92,8 +109,7 @@ impl GlassStyle {
         };
         let shadow = if strength > 0.0 { Some(make()?) } else { None };
         let drop = (reach * 0.18).round();
-        let live_mode = matches!(backdrop, Backdrop::Live);
-        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop), liquid: None, raw_wall: None, scale, dark: true, live_mode })
+        Ok(GlassStyle { backdrop, finish, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop), liquid: None, raw_wall: None, scale, dark: true, live_mode })
     }
 
     pub fn with_liquid(mut self, liquid: Option<Liquid>, raw_wall: Option<Rc<Bitmap>>, dark: bool) -> Self {
@@ -104,7 +120,8 @@ impl GlassStyle {
     }
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+/// `clear`: none below the glass, where it would be seen.
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32, clear: bool) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -116,7 +133,8 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             // A wide soft fall-off plus a tight contact shadow.
             let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
             let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
-            let a = ((soft + tight) * strength).clamp(0.0, 1.0);
+            let below = if clear { (d + 1.0).clamp(0.0, 1.0) } else { 1.0 };
+            let a = ((soft + tight) * strength * below).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
     }
@@ -141,6 +159,20 @@ struct LiquidCache {
     last_key: Option<(i32, i32, i32, i32, i32)>,
 }
 
+/// A light on the glass where the pointer is, and on its border next to it.
+struct Sheen {
+    light: SpriteVisual,
+    border: ShapeVisual,
+    /// Whose middle follows the pointer.
+    brushes: [CompositionRadialGradientBrush; 2],
+    on: Cell<bool>,
+}
+/// How far it reaches in units of the interface, and how strong it is from the middle outwards, on dark glass and on light.
+const LIGHT: (f32, [f32; 4], [f32; 4]) = (120.0, [0.05, 0.02, 0.005, 0.0], [0.15, 0.065, 0.015, 0.0]);
+const BORDER: (f32, [f32; 4], [f32; 4]) = (95.0, [0.26, 0.11, 0.025, 0.0], [0.45, 0.20, 0.045, 0.0]);
+const SHEEN_IN: Duration = Duration::from_millis(130);
+const SHEEN_OUT: Duration = Duration::from_millis(220);
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -161,11 +193,15 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     bare: Cell<bool>,
+    /// How solid the backdrop is where the glass is not bare.
+    behind: Cell<f32>,
     lifted: Cell<(f32, f32)>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
     liquid_cache: RefCell<Option<LiquidCache>>,
+    /// Only where the pointer has been, and only if it is wanted.
+    sheen: RefCell<Option<Sheen>>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -243,10 +279,12 @@ impl Glass {
             visible: Cell::new(false),
             pressed: Cell::new(false),
             bare: Cell::new(false),
+            behind: Cell::new(1.0),
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
             liquid_cache: RefCell::new(None),
+            sheen: RefCell::new(None),
         })
     }
 
@@ -376,15 +414,27 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
+        self.no_sheen()?;
+        let behind = if matches!(s.backdrop, Backdrop::Live) { s.finish.behind } else { 1.0 };
+        if self.behind.replace(behind) != behind && !self.bare.get() {
+            fade(&self.backdrop, None, behind, Duration::ZERO, Duration::ZERO)?;
+        }
         match &s.backdrop {
+            // Not even asked for.
+            Backdrop::Live if behind <= 0.0 => self.backdrop.SetBrush(None::<&CompositionBrush>)?,
             Backdrop::Live => {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
+                    let make = |sigma: f32| -> Result<CompositionEffectBrush> {
+                        let mut src: IGraphicsEffectSource = CompositionEffectSourceParameter::Create(h!("behind"))?.cast()?;
+                        if sigma > 0.0 {
+                            src = Effect::blur(src, sigma).cast()?;
+                        }
+                        // Raw blur washes colours out; put some life back.
+                        let brush = c.CreateEffectFactory(&Effect::saturation(src, s.finish.saturation))?.CreateBrush()?;
+                        brush.SetSourceParameter(h!("behind"), &behind)?;
+                        Ok(brush)
+                    };
+                    self.backdrop.SetBrush(&make(s.finish.sigma * s.scale).or_else(|_| make(0.0))?)?;
                 } else {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }
@@ -400,7 +450,10 @@ impl Glass {
             };
             let lens_active = s.liquid.is_some() && s.raw_wall.is_some();
             let show = live && !lens_active && menu_blur > 0.25;
-            if show {
+            if show && behind <= 0.0 {
+                // Without any blur, what is written below can only be covered.
+                f.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid.alpha(0.85)))?)?;
+            } else if show {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, menu_blur))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
@@ -448,8 +501,9 @@ impl Glass {
             tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color { r: rgb.0, g: rgb.1, b: rgb.2, a }))?)?;
             tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color { r: rgb.0, g: rgb.1, b: rgb.2, a: a * 0.8 }))?)?;
         } else {
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+            for (at, colour) in &s.finish.tint {
+                tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(*colour))?)?;
+            }
         }
         self.tint.SetBrush(&tint)?;
 
@@ -459,8 +513,9 @@ impl Glass {
             let rim = c.CreateLinearGradientBrush()?;
             rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
             rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
-            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
+            for (at, colour) in &s.finish.rim {
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(*colour))?)?;
+            }
             let line = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
             line.SetStrokeBrush(&rim)?;
             line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
@@ -471,6 +526,75 @@ impl Glass {
         let (r, (dx, dy)) = (s.shadow_reach, s.shadow_drop);
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {}, g.py - g.h * g.ay - {}, 0)", r - dx, r - dy)))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+
+    /// Let a light follow the pointer, which is at `at` on the overlay, in pixels.
+    pub fn sheen(&self, at: (f32, f32), scale: f32, dark: bool) -> Result<()> {
+        if !self.visible() || self.bare.get() {
+            return Ok(());
+        }
+        let mut slot = self.sheen.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(self.new_sheen(scale, dark)?);
+        }
+        let Some(s) = slot.as_ref() else { return Ok(()) };
+        let r = self.shape(Instant::now()).rect;
+        for b in &s.brushes {
+            b.SetEllipseCenter(Vector2 { X: at.0 - r.x, Y: at.1 - r.y })?;
+        }
+        if !s.on.replace(true) {
+            fade(&s.light, None, 1.0, SHEEN_IN, Duration::ZERO)?;
+            fade(&s.border, None, 1.0, SHEEN_IN, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    fn new_sheen(&self, scale: f32, dark: bool) -> Result<Sheen> {
+        let c = &self.gfx.compositor;
+        let brush = |(reach, on_dark, on_light): (f32, [f32; 4], [f32; 4])| -> Result<CompositionRadialGradientBrush> {
+            let b = c.CreateRadialGradientBrush()?;
+            b.SetMappingMode(CompositionMappingMode::Absolute)?;
+            b.SetEllipseRadius(Vector2 { X: reach * scale, Y: reach * scale })?;
+            for (at, a) in [0.0, 0.37, 0.71, 1.0].into_iter().zip(if dark { on_dark } else { on_light }) {
+                b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
+            }
+            Ok(b)
+        };
+        let brushes = [brush(LIGHT)?, brush(BORDER)?];
+        let light = c.CreateSpriteVisual()?;
+        light.SetBrush(&brushes[0])?;
+        let border = c.CreateShapeVisual()?;
+        let line = c.CreateRoundedRectangleGeometry()?;
+        line.SetOffset(Vector2 { X: 0.5, Y: 0.5 })?;
+        line.StartAnimation(h!("Size"), &self.expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
+        line.StartAnimation(h!("CornerRadius"), &self.expr(h!("Vector2(Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0), Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0))"))?)?;
+        let shape = c.CreateSpriteShapeWithGeometry(&line)?;
+        shape.SetStrokeThickness(1.0)?;
+        shape.SetStrokeBrush(&brushes[1])?;
+        border.Shapes()?.Append(&shape)?;
+        for v in [light.cast::<Visual>()?, border.cast()?] {
+            v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
+            v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
+            v.SetOpacity(0.0)?;
+        }
+        self.tint.Parent()?.Children()?.InsertAbove(&light, &self.tint)?;
+        self.root.Children()?.InsertAbove(&border, &self.rim)?;
+        Ok(Sheen { light, border, brushes, on: Cell::new(false) })
+    }
+    /// The pointer has left.
+    pub fn sheen_out(&self) -> Result<()> {
+        if let Some(s) = self.sheen.borrow().as_ref().filter(|s| s.on.replace(false)) {
+            fade(&s.light, None, 0.0, SHEEN_OUT, Duration::ZERO)?;
+            fade(&s.border, None, 0.0, SHEEN_OUT, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    /// The glass is made anew, or lies on other glass.
+    fn no_sheen(&self) -> Result<()> {
+        if let Some(s) = self.sheen.take() {
+            s.light.Parent()?.Children()?.Remove(&s.light)?;
+            s.border.Parent()?.Children()?.Remove(&s.border)?;
+        }
+        Ok(())
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
@@ -573,6 +697,7 @@ impl Glass {
         self.visible.set(false);
         self.fade_until.set(None);
         self.release_lens();
+        self.no_sheen()?;
         self.root.SetIsVisible(false)
     }
     /// Have all of it drawn again for a moment. Windows keeps the blur it has until something in front of
@@ -585,9 +710,11 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
+        self.no_sheen()?;
         let target = if on { 0.0 } else { 1.0 };
-        let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
+        let parts: [Visual; 3] = [self.shadow.cast()?, self.tint.cast()?, self.rim.cast()?];
         parts.iter().try_for_each(|v| fade(v, None, target, time, Duration::ZERO))?;
+        fade(&self.backdrop, None, target * self.behind.get(), time, Duration::ZERO)?;
         if let Some(gl) = self.gpu_lens.borrow().as_ref() {
             fade(&gl.visual, None, target, time, Duration::ZERO)?;
         }
@@ -608,14 +735,10 @@ impl Glass {
     }
     /// Rise towards the pointer by so many pixels; none to lie down again.
     pub fn lift(&self, by: (f32, f32), on: Option<Spring>) -> Result<()> {
-        let was = self.lifted.replace(by);
-        if was.0 != by.0 {
-            go(&self.root, h!("Offset.X"), None, by.0, on, Duration::ZERO)?;
+        if self.lifted.replace(by) == by {
+            return Ok(());
         }
-        if was.1 != by.1 {
-            go(&self.root, h!("Offset.Y"), None, by.1, on, Duration::ZERO)?;
-        }
-        Ok(())
+        go_v3(&self.root, h!("Offset"), None, Vector3 { X: by.0, Y: by.1, Z: 0.0 }, on, Duration::ZERO, None)
     }
     /// The point that stays while the glass grows, for expressions about it.
     pub(crate) fn rest(&self, v: &Visual) -> Result<()> {
@@ -718,19 +841,20 @@ fn fade_by(ease: impl Fn(&Compositor) -> Result<CubicBezierEasingFunction>, v: &
     v.StartAnimation(h!("Opacity"), &a)
 }
 
-/// Both sides of a visual's size, each animated on its own: other movements touch only one of them.
-const SIDES: [&HSTRING; 2] = [h!("Scale.X"), h!("Scale.Y")];
+fn both(s: f32) -> Vector3 {
+    Vector3 { X: s, Y: s, Z: 1.0 }
+}
 
 pub fn zoom(v: &impl Interface, from: Option<f32>, to: f32, time: Duration) -> Result<()> {
     let v: Visual = v.cast()?;
     let c = v.Compositor()?;
-    let a = c.CreateScalarKeyFrameAnimation()?;
+    let a = c.CreateVector3KeyFrameAnimation()?;
     if let Some(f) = from {
-        a.InsertKeyFrame(0.0, f)?;
+        a.InsertKeyFrame(0.0, both(f))?;
     }
-    a.InsertKeyFrameWithEasingFunction(1.0, to, &ease(&c)?)?;
+    a.InsertKeyFrameWithEasingFunction(1.0, both(to), &ease(&c)?)?;
     a.SetDuration(span(time.max(Duration::from_millis(1))))?;
-    SIDES.iter().try_for_each(|n| v.StartAnimation(n, &a))
+    v.StartAnimation(h!("Scale"), &a)
 }
 
 /// Set one number of something that may be moving, at once. An animation surely takes the place of
@@ -748,10 +872,6 @@ pub fn put(o: &impl Interface, name: &HSTRING, v: f32) -> Result<()> {
 /// Send one number of something to a value: on a spring that starts from where it is, as fast as it
 /// moves, or from `from`; without a spring at once. It sets out `after` a while.
 pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
-    go_at(o, name, from, to, on, after, None)
-}
-/// The same with a speed of its own to set out with.
-pub fn go_at(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration, speed: Option<f32>) -> Result<()> {
     let o: CompositionObject = o.cast()?;
     let c = o.Compositor()?;
     // A spring without a way to go would not even start, and leave everything as it is.
@@ -765,9 +885,6 @@ pub fn go_at(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on:
     if let Some(f) = from {
         a.SetInitialValue(&single(f)?)?;
     }
-    if let Some(v) = speed {
-        a.SetInitialVelocity(v)?;
-    }
     if !after.is_zero() {
         a.SetDelayTime(span(after))?;
         a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
@@ -775,7 +892,7 @@ pub fn go_at(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on:
     o.StartAnimation(name, &a)
 }
 pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
-    SIDES.iter().try_for_each(|n| go(v, n, from, to, on, after))
+    go_v3(v, h!("Scale"), from.map(both), both(to), on, after, None)
 }
 
 /// Quick start, long soft landing.

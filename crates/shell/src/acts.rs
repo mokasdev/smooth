@@ -77,9 +77,10 @@ fn brings_nothing(a: &Act) -> bool {
             | Act::EndProcess(_)
             | Act::EndProgram(_)
             | Act::Set(_)
-            | Act::Hush(..)
+            | Act::Hush { .. }
             | Act::EnableLiquidGlass
             | Act::ToggleGlassOptions
+            | Act::Expand(_)
             | Act::Only(_)
             | Act::RestartExplorer
             | Act::Keyboard(_)
@@ -184,13 +185,13 @@ impl App {
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
 
-            Act::App(id) if at.slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
+            Act::App(id) if self.is_icon(at.slot) && self.st.cfg.bar.several == Several::Show && self.windows_of(&id, at.monitor).len() > 1 => {
                 let w = What::Windows(id);
                 // Those that pointing has brought stay with the first click.
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    self.open(w, Some(at.monitor), Some(at.from))
+                    self.open(w, Some(at.monitor), (at.slot != Slot::Pop).then_some(at.from))
                 }
             }
             Act::App(id) => self.app(&id, at.monitor),
@@ -306,6 +307,9 @@ impl App {
             }
             Act::ResetIcon(id) => self.set(|c| {
                 c.bar.icons.remove(&id);
+                if id == crate::views::bar::START {
+                    c.bar.start_button = smooth_core::config::StartButton::Smooth;
+                }
             }),
             Act::CloseApp(id) => {
                 for h in self.windows_of(&id, at.monitor) {
@@ -332,9 +336,9 @@ impl App {
                 }
                 self.later(Tick::Stats, 200);
             }
-            Act::Window(h) => {
+            Act::Window(h) | Act::Snapped(h) => {
                 self.close(false);
-                wins::activate(h);
+                self.come(h);
             }
             Act::ShowDesktop => self.show_desktop(),
             Act::Desktop(n) if n == self.st.desks.shown => self.at_desks(desks::task_view),
@@ -347,18 +351,24 @@ impl App {
                 self.close(false);
                 util::thread("empty bin", util::empty_recycle_bin);
             }
-            Act::Hush(id, flash) => {
-                if self.st.toast.as_ref().is_some_and(|t| self.st.sender(&t.note) == id) {
+            Act::Hush { id, raw, flash } => {
+                let id = self.st.sender_of(&id, "");
+                if id.is_empty() {
+                    return;
+                }
+                if self.st.toast.as_ref().is_some_and(|t| self.st.same_sender(&self.st.sender(&t.note), &id, &raw)) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
+                let list = if flash { &self.st.cfg.alerts.no_flash } else { &self.st.cfg.alerts.muted };
+                let mut next = list.clone();
+                next.retain(|x| !self.st.same_sender(x, &id, &raw));
+                if next.len() == list.len() {
+                    next.push(id);
+                }
                 self.set(|c| {
                     let list = if flash { &mut c.alerts.no_flash } else { &mut c.alerts.muted };
-                    if list.contains(&id) {
-                        list.retain(|x| *x != id);
-                    } else {
-                        list.push(id);
-                    }
+                    *list = next;
                 });
             }
             Act::Eject(n) => {
@@ -369,6 +379,11 @@ impl App {
                 }
             }
             Act::CloseWindow(h) => self.close_window(h),
+            Act::MinimizeWindow(h) => {
+                wins::minimize(h);
+                self.dirty |= topic::ALL;
+                self.after(Tick::Windows, 200);
+            }
 
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
@@ -401,12 +416,6 @@ impl App {
                 self.timer_changed();
             }
 
-            Act::Join(link) => {
-                if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Event(_))) {
-                    self.dismiss(0);
-                }
-                self.act(Act::Url(link), at);
-            }
             Act::Snooze => {
                 if let Some(Toast { to: To::Timer(focus), .. }) = self.st.toast {
                     self.dismiss(0);
@@ -510,7 +519,7 @@ impl App {
             }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
-                self.st.notes.clear();
+                self.st.clear_notes();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -722,36 +731,33 @@ impl App {
                     self.say(tr("Wallpaper Engine runs as administrator"), tr("Run Smooth as administrator or lower Wallpaper Engine priority"));
                     return;
                 }
-                let single = self.screens.len() <= 1;
-                if single {
-                    self.st.wall_active.clear();
-                }
-                self.st.mark_wall_used(&p);
-                self.dirty |= topic::WALL;
-                let (x, y) = self.screen(at.monitor).map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-                let idx = (!single).then(|| self.screens.iter().position(|s| s.m.id == at.monitor).map(|i| i as u32)).flatten();
+                let Some(screen) = self.screen(at.monitor) else { return };
+                let (x, y) = (screen.m.x + screen.m.w / 2, screen.m.y + screen.m.h / 2);
+                let Some(index) = self.st.wallpaper_monitor(at.monitor) else { return };
+                let idx = (self.st.displays.len() > 1).then_some(index);
+                let link = self.link.clone();
                 util::thread("set wallpaper", move || {
-                    wallpaper::set_on(&p, x, y, idx);
+                    if !wallpaper::set_on(&p, x, y, idx) {
+                        link.send(jobs::Msg::NotOpened(tr("Wallpaper").into()));
+                    }
                 });
-                jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine);
             }
             Act::WallTab(t) => {
                 self.st.wall_tab = t;
                 self.dirty |= topic::WALL;
             }
             Act::WallEngine(cmd) => match cmd {
-                WallCmd::Pause => {
-                    self.st.wall_paused = true;
-                    self.dirty |= topic::WALL;
-                    util::thread("we pause", || {
-                        smooth_platform::wallpaper_engine::control("pause");
-                    });
-                }
-                WallCmd::Play => {
-                    self.st.wall_paused = false;
-                    self.dirty |= topic::WALL;
-                    util::thread("we play", || {
-                        smooth_platform::wallpaper_engine::control("play");
+                WallCmd::Pause | WallCmd::Play => {
+                    if smooth_platform::wallpaper_engine::is_elevated_mismatch() {
+                        self.say(tr("Wallpaper Engine runs as administrator"), tr("Run Smooth as administrator or lower Wallpaper Engine priority"));
+                        return;
+                    }
+                    let link = self.link.clone();
+                    let pause = cmd == WallCmd::Pause;
+                    util::thread("we playback", move || {
+                        if !smooth_platform::wallpaper_engine::control(if pause { "pause" } else { "play" }) {
+                            link.send(jobs::Msg::NotOpened("Wallpaper Engine".into()));
+                        }
                     });
                 }
                 WallCmd::Open => {
@@ -830,6 +836,14 @@ impl App {
                 self.st.glass_options = !self.st.glass_options;
                 self.dirty |= topic::VIEW;
             }
+            Act::Expand(f) => {
+                let n = self.st.unfolds.len();
+                self.st.unfolds.retain(|x| *x != f);
+                if self.st.unfolds.len() == n {
+                    self.st.unfolds.push(f);
+                }
+                self.dirty |= topic::VIEW;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -884,6 +898,18 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
+            Act::OnScreenKeyboard => {
+                self.close(false);
+                util::thread("keyboard", || {
+                    // The touch keyboard where there is one; the older on-screen keyboard otherwise.
+                    let tabtip = ["ProgramFiles", "ProgramFiles(x86)"]
+                        .iter()
+                        .filter_map(|v| std::env::var(v).ok())
+                        .map(|pf| format!(r"{pf}\Common Files\microsoft shared\ink\TabTip.exe"))
+                        .find(|p| std::path::Path::new(p).is_file());
+                    util::open(&tabtip.unwrap_or_else(|| util::system("osk.exe")));
+                });
+            }
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
@@ -906,6 +932,10 @@ impl App {
     pub fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }
+    /// Whether what is clicked there is an icon of the bar, or one of those that did not fit on it.
+    fn is_icon(&self, slot: Slot) -> bool {
+        slot == Slot::Bar(Island::Apps) || slot == Slot::Pop && matches!(self.panel(), Some(What::Widget(Island::Apps)))
+    }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
     fn app(&mut self, id: &str, monitor: isize) {
         let w = self.windows_of(id, monitor);
@@ -927,18 +957,18 @@ impl App {
             Some(i) if w.len() == 1 => {
                 self.close(false);
                 self.poke(id, Poke::Dip);
-                wins::minimize(w[i]);
+                self.stow(w[i]);
             }
             Some(_) => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
                 // The one at the very back comes next, so clicking again goes through all of them.
-                wins::activate(*w.last().unwrap());
+                self.come(*w.last().unwrap());
             }
             None => {
                 self.close(false);
                 self.poke(id, Poke::Hop(STEP));
-                wins::activate(w[0]);
+                self.come(w[0]);
             }
         }
     }
@@ -1000,7 +1030,7 @@ impl App {
         };
         self.close(false);
         self.poke(&self.st.icon_of(id, w), Poke::Hop(STEP));
-        wins::activate(w);
+        self.come(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
@@ -1043,12 +1073,16 @@ impl App {
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
         if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {
-            self.to.notes(notify::Cmd::Remove(filed));
-            self.st.notes.retain(|n| n.id != filed);
+            if !State::is_own_note(filed) {
+                self.to.notes(notify::Cmd::Remove(filed));
+            }
+            self.st.remove_note(filed);
         }
         if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
+            if !State::is_own_note(id) {
+                self.to.notes(notify::Cmd::Remove(id));
+            }
+            self.st.remove_note(id);
         }
         if let Some(Toast { to: To::Timer(_), .. }) = self.st.toast.take_if(|t| t.note.id == id) {
             audio::ring(false);

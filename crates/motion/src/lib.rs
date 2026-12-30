@@ -187,6 +187,18 @@ impl Motion {
     pub fn verse(&self) -> (Option<Spring>, Duration) {
         (self.spring(11.0, 0.85), self.time(240.0))
     }
+    /// A window on its way into its icon, or out of it.
+    pub fn stow(&self) -> Duration {
+        self.time(460.0)
+    }
+    /// A window that fills the screen, or stops doing so.
+    pub fn resize(&self) -> Duration {
+        self.time(340.0)
+    }
+    /// A page or a list that comes from the side it is on. It never swings, so what is read stays sharp.
+    pub fn slide(&self) -> Option<Spring> {
+        self.spring(30.0, 1.0)
+    }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)
     }

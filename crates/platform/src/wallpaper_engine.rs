@@ -169,7 +169,7 @@ pub fn status() -> (bool, bool) {
 /// Sends a `-control <cmd>` message (e.g. `pause`, `play`, `mute`, `unmute`) to the running instance.
 pub fn control(cmd: &str) -> bool {
     let Some(inst) = running() else { return false };
-    Command::new(inst.exe).args(["-control", cmd]).creation_flags(CREATE_NO_WINDOW).spawn().is_ok()
+    Command::new(inst.exe).args(["-control", cmd]).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
 }
 
 /// Asks Wallpaper Engine to skip to the next wallpaper via `-control nextWallpaper`.
@@ -283,6 +283,10 @@ pub fn set(path: &str, monitor_index: Option<u32>) -> bool {
 
 /// Installed Wallpaper Engine projects as `(project_json_path, title)`.
 pub fn choices(max: usize) -> Vec<(String, String)> {
+    ranked_choices(max, &active_projects(), &recent_projects())
+}
+
+pub fn ranked_choices(max: usize, active: &[String], recent: &[String]) -> Vec<(String, String)> {
     let Some(inst) = find_install() else { return vec![] };
     let mut dirs = vec![inst.dir.join(r"projects\myprojects"), inst.dir.join(r"projects\defaultprojects")];
     for lib in steam_libs() {
@@ -310,9 +314,34 @@ pub fn choices(max: usize) -> Vec<(String, String)> {
             out.push((path, title));
         }
     }
-    out.sort_by_key(|a| a.1.to_lowercase());
-    out.truncate(max);
+    rank(&mut out, max, active, recent);
     out
+}
+
+fn rank(out: &mut Vec<(String, String)>, max: usize, active: &[String], recent: &[String]) {
+    out.sort_by_cached_key(|(path, title)| (core::sort_key(path, active, recent), title.to_lowercase()));
+    out.truncate(max);
+}
+
+#[test]
+fn a_selection_beyond_the_alphabetical_limit_still_shows() {
+    let mut projects = vec![("a".into(), "A".into()), ("b".into(), "B".into()), ("z".into(), "Z".into())];
+    rank(&mut projects, 2, &["Z".into()], &["b".into()]);
+    assert_eq!(projects, [("z".into(), "Z".into()), ("b".into(), "B".into())]);
+}
+
+pub fn watch_exit(post: Post<()>) -> Option<Watch> {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{OpenProcess, WaitForMultipleObjects, INFINITE, PROCESS_SYNCHRONIZE};
+    Watch::start("wallpaper-exit", move |end| unsafe {
+        let Some(pid) = find_running_pid() else { return };
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return };
+        let exited = WaitForMultipleObjects(&[end, process], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1;
+        let _ = CloseHandle(process);
+        if exited {
+            post(());
+        }
+    })
 }
 
 /// Watches Wallpaper Engine's `config.json` for as long as the result is kept, and calls `post` when the selected
@@ -322,9 +351,9 @@ pub fn watch(post: Post<()>) -> Option<Watch> {
     let changed = move |dir: &Path| {
         // Let Wallpaper Engine finish flushing config.json before reading it.
         std::thread::sleep(Duration::from_millis(150));
-        let now = std::fs::read_to_string(dir.join("config.json")).ok().and_then(|t| core::selected_fingerprint(&t, &user));
-        if now != last {
-            last = now;
+        let now = (find_running_pid(), std::fs::read_to_string(dir.join("config.json")).ok().and_then(|t| core::selected_fingerprint(&t, &user)));
+        if last.as_ref() != Some(&now) {
+            last = Some(now);
             post(());
         }
     };

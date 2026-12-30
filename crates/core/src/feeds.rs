@@ -267,6 +267,32 @@ pub fn vdf(text: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn steam_progress(manifest: &str) -> Option<(u64, u64, bool)> {
+    let number = |key| vdf(manifest, key).first()?.parse::<u64>().ok();
+    let flags = number("StateFlags")?;
+    let running = flags & (256 | 2048) != 0;
+    if !running && flags & (8 | 512) == 0 {
+        return None;
+    }
+    let paused = !running || flags & 512 != 0;
+    for (done, total) in [("BytesDownloaded", "BytesToDownload"), ("BytesStaged", "BytesToStage")] {
+        let (done, total) = (number(done).unwrap_or(0), number(total).unwrap_or(0));
+        if done < total {
+            return Some((done, total, paused));
+        }
+    }
+    None
+}
+
+#[test]
+fn steam_uses_unfinished_stage_and_keeps_paused_downloads_out_of_the_pill() {
+    let manifest = |flags, done| format!("\"StateFlags\" \"{flags}\"\n\"BytesDownloaded\" \"{done}\"\n\"BytesToDownload\" \"10\"\n\"BytesStaged\" \"1\"\n\"BytesToStage\" \"8\"");
+    assert_eq!(steam_progress(&manifest(256, 3)), Some((3, 10, false)));
+    assert_eq!(steam_progress(&manifest(512, 3)), Some((3, 10, true)));
+    assert_eq!(steam_progress(&manifest(2048, 10)), Some((1, 8, false)));
+    assert_eq!(steam_progress(&manifest(4, 10)), None);
+}
+
 /// The file that keeps the last copy of a calendar.
 pub fn calendar_copy(url: &str) -> String {
     let hash = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -443,5 +469,73 @@ mod tests {
     #[test]
     fn reads_steam() {
         assert_eq!(vdf("\"AppState\"\n{\n\t\"appid\"\t\t\"322170\"\n\t\"name\"\t\t\"Geometry Dash\"\n}", "name"), ["Geometry Dash"]);
+    }
+    #[test]
+    fn calendar_file_rejects_non_ics_and_directories() {
+        let dir = std::env::temp_dir().join(format!("smooth-calendar-reject-{}", std::process::id()));
+        let ics_dir = dir.join("folder.ics");
+        let txt = dir.join("notes.txt");
+        std::fs::create_dir_all(&ics_dir).unwrap();
+        std::fs::write(&txt, "BEGIN:VCALENDAR\nEND:VCALENDAR\n").unwrap();
+        assert_eq!(calendar_file(dir.to_str().unwrap()), None);
+        assert_eq!(calendar_file(ics_dir.to_str().unwrap()), None);
+        assert_eq!(calendar_file(txt.to_str().unwrap()), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn contributions_handles_commas_missing_level_and_bad_counts() {
+        let h = r#"<td data-date="2026-12-24" id="d-1" data-level="4"></td>
+          <td data-date="2026-12-23" id="d-2"></td>
+          <td data-date="2026-12-22" id="d-3" data-level="1"></td>
+          <tool-tip for="d-1">1,234 contributions on December 24th.</tool-tip>
+          <tool-tip for="d-3">many contributions on December 22nd.</tool-tip>"#;
+        assert_eq!(contributions(h), [(Date::new(2026, 12, 22), 1, 0), (Date::new(2026, 12, 24), 4, 1234)]);
+    }
+    #[test]
+    fn vdf_keeps_unknown_escapes_and_skips_unterminated_quotes() {
+        assert_eq!(vdf(r#""name" "line\none\ttwo""#, "name"), [r"line\none\ttwo"]);
+        assert!(vdf(r#""name" "unterminated"#, "name").is_empty());
+        assert!(vdf(r#""name" "trailing\"#, "name").is_empty());
+        assert!(vdf(r#""name""#, "name").is_empty());
+    }
+    #[test]
+    fn sky_code_boundaries() {
+        for (code, expected) in [
+            (-1, Sky::Cloudy),
+            (0, Sky::Clear),
+            (1, Sky::Clear),
+            (2, Sky::Partly),
+            (3, Sky::Cloudy),
+            (45, Sky::Fog),
+            (48, Sky::Fog),
+            (51, Sky::Rain),
+            (67, Sky::Rain),
+            (71, Sky::Snow),
+            (77, Sky::Snow),
+            (80, Sky::Rain),
+            (82, Sky::Rain),
+            (85, Sky::Snow),
+            (86, Sky::Snow),
+            (95, Sky::Storm),
+            (99, Sky::Storm),
+        ] {
+            assert_eq!(sky(code), expected, "code {code}");
+        }
+    }
+    #[test]
+    fn weather_rejects_invalid_moments_and_inverted_sun() {
+        let base = |time: &str, rise: &str, set: &str| {
+            serde_json::json!({
+                "current": {"time": time, "weather_code": 0, "temperature_2m": 1, "apparent_temperature": 1, "wind_speed_10m": 1, "relative_humidity_2m": 50},
+                "hourly": {"time": []},
+                "daily": {"time": ["2026-12-24"], "weather_code": [0], "sunrise": [rise], "sunset": [set]}
+            })
+            .to_string()
+        };
+        assert!(weather(&base("2026-12-24T24:00", "2026-12-24T07:00", "2026-12-24T16:00")).is_none());
+        assert!(weather(&base("2026-12-24T12:60", "2026-12-24T07:00", "2026-12-24T16:00")).is_none());
+        assert!(weather(&base("2026-12-24T-1:10", "2026-12-24T07:00", "2026-12-24T16:00")).is_none());
+        assert_eq!(weather(&base("2026-12-24T12:00", "2026-12-24T16:00", "2026-12-24T16:00")).unwrap().days[0].sun, None);
+        assert_eq!(weather(&base("2026-12-24T12:00", "2026-12-24T17:00", "2026-12-24T16:00")).unwrap().days[0].sun, None);
     }
 }

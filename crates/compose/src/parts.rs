@@ -1,8 +1,9 @@
 //! Small things that move on top of painted content. The compositor runs all of them; once
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
-use crate::glass::{fade, go, put, single, span, ui_color};
+use crate::glass::{fade, go, put, span, ui_color};
 use crate::painter::TextStyle;
+use crate::vector::{go_v2, go_v3, put_v2, put_v3};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -24,27 +25,17 @@ fn v3(x: f32, y: f32) -> Vector3 {
 pub fn glide(v: &impl Interface, x: f32, y: f32, on: Option<Spring>) -> Result<()> {
     let v: Visual = v.cast()?;
     match on {
-        Some(s) => {
-            go(&v, h!("Offset.X"), None, x, Some(s), Duration::ZERO)?;
-            go(&v, h!("Offset.Y"), None, y, Some(s), Duration::ZERO)
-        }
+        Some(s) => go_v3(&v, h!("Offset"), None, v3(x, y), Some(s), Duration::ZERO, None),
         None => {
             v.SetOffset(v3(x, y))?;
-            put(&v, h!("Offset.X"), x)?;
-            put(&v, h!("Offset.Y"), y)
+            put_v3(&v, h!("Offset"), v3(x, y))
         }
     }
 }
 
 /// Let a visual go on up or down as fast as it was pushed, in pixels per second.
 pub fn push(v: &impl Interface, y: f32, speed: f32, s: Spring) -> Result<()> {
-    let v: CompositionObject = v.cast()?;
-    let a = v.Compositor()?.CreateSpringScalarAnimation()?;
-    a.SetDampingRatio(s.zeta)?;
-    a.SetPeriod(span(s.period()))?;
-    a.SetInitialVelocity(speed)?;
-    a.SetFinalValue(&single(y)?)?;
-    v.StartAnimation(h!("Offset.Y"), &a)
+    go_v3(v, h!("Offset"), None, v3(0.0, y), Some(s), Duration::ZERO, Some(v3(0.0, speed)))
 }
 
 /// A rounded outline or highlight that glides from place to place.
@@ -108,16 +99,16 @@ impl Frame {
             None => {
                 self.geo.SetOffset(v2(a.x, a.y))?;
                 self.geo.SetSize(v2(a.w, a.h))?;
-                Self::parts(a).into_iter().try_for_each(|(n, v)| put(&self.geo, n, v))?;
+                Self::parts(a).into_iter().try_for_each(|(n, v)| put_v2(&self.geo, n, v))?;
             }
         }
         Ok(())
     }
     fn shape_to(&self, a: Rect, on: Spring) -> Result<()> {
-        Self::parts(a).into_iter().try_for_each(|(n, v)| go(&self.geo, n, None, v, Some(on), Duration::ZERO))
+        Self::parts(a).into_iter().try_for_each(|(n, v)| go_v2(&self.geo, n, None, v, Some(on), Duration::ZERO, None))
     }
-    fn parts(a: Rect) -> [(&'static HSTRING, f32); 4] {
-        [(h!("Offset.X"), a.x), (h!("Offset.Y"), a.y), (h!("Size.X"), a.w), (h!("Size.Y"), a.h)]
+    fn parts(a: Rect) -> [(&'static HSTRING, Vector2); 2] {
+        [(h!("Offset"), v2(a.x, a.y)), (h!("Size"), v2(a.w, a.h))]
     }
     /// Draw in by `by` under a finger, and out again with 0.
     pub fn squeeze(&self, by: f32, on: Option<Spring>) -> Result<()> {

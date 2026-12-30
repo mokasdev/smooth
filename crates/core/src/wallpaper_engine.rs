@@ -16,7 +16,7 @@ pub fn is_engine_exe(exe: &str) -> bool {
 
 /// Whether a window is a Wallpaper Engine background/host surface rather than its settings UI.
 pub fn is_host_window(exe: &str, class: &str, has_frame: bool) -> bool {
-    if class.starts_with("WPELiveWallpaper") || class.starts_with("WPEWallpaper") {
+    if class.starts_with("WPELiveWallpaper") || class.starts_with("WPEWallpaper") || class == "WPEVideoWallpaper" {
         return true;
     }
     is_engine_exe(exe) && !has_frame
@@ -225,12 +225,12 @@ pub struct Project {
 pub fn parse_project(json: &str, project_dir: &Path) -> Option<Project> {
     let v: Value = serde_json::from_str(strip_bom(json)).ok()?;
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty());
-    Some(Project {
-        title: s("title").unwrap_or("").to_string(),
-        preview: s("preview").map(|p| resolve(project_dir, p)),
-        file: s("file").map(|p| resolve(project_dir, p)),
-        kind: s("type").unwrap_or("").to_string(),
-    })
+    let asset = |key| {
+        let path = s(key)?;
+        let inside = Path::new(path).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        (inside && !path.contains(':')).then(|| resolve(project_dir, path))
+    };
+    Some(Project { title: s("title").unwrap_or("").to_string(), preview: asset("preview"), file: asset("file"), kind: s("type").unwrap_or("").to_string() })
 }
 
 /// Picks the best preview image for a Wallpaper Engine `project.json`.
@@ -362,6 +362,12 @@ mod tests {
 
         let img = r#"{"title":"Still","type":"image","file":"art.webp"}"#;
         assert_eq!(preview_path(p, img, |x| x.ends_with("art.webp")).as_deref(), Some(r"C:\ws\123\art.webp"));
+        let outside = r#"{"preview":"//server/share/image.jpg","file":"../other/image.jpg"}"#;
+        let probe = |x: &Path| {
+            assert_eq!(x.parent(), p.parent());
+            false
+        };
+        assert_eq!(preview_path(p, outside, probe), None);
     }
 
     #[test]
@@ -372,6 +378,7 @@ mod tests {
         assert!(is_host_window(r"C:\we\wallpaper64.exe", "Static", false));
         assert!(!is_host_window(r"C:\we\wallpaper64.exe", "WPEUI", true));
         assert!(is_host_window("explorer.exe", "WPELiveWallpaper", true));
+        assert!(is_host_window("", "WPEVideoWallpaper", true));
         assert!(!is_host_window("chrome.exe", "Chrome_WidgetWin_1", false));
     }
 

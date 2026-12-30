@@ -1,6 +1,7 @@
 //! What makes the bar feel alive: coming out from under the pointer, icons that give way and hop,
 //! light spreading from a click. All of it runs in the compositor. Sizes are physical pixels.
-use crate::glass::{fade, fade_late, go, go_at, scale, single, span, ui_color, Glass};
+use crate::glass::{fade, fade_late, go, scale, single, span, ui_color, Glass};
+use crate::vector::go_v3;
 use crate::{Bitmap, Gfx, Painter};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
@@ -44,18 +45,17 @@ impl Carrier {
     pub fn enter(&self, from: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
         let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
         let start = |v| hidden.then_some(v);
+        let at = hidden.then_some(Vector3 { X: from.x, Y: from.y, Z: 0.0 });
         let after = if hidden { after } else { Duration::ZERO };
-        go(&self.visual, h!("Offset.X"), start(from.x), 0.0, on, after)?;
-        go(&self.visual, h!("Offset.Y"), start(from.y), 0.0, on, after)?;
+        go_v3(&self.visual, h!("Offset"), at, Vector3::default(), on, after, None)?;
         scale(&self.visual, start(from.scale), 1.0, on, after)?;
         fade(&self.visual, start(0.0), 1.0, time, after)
     }
     /// Go there and disappear. `run_up`: see `Motion`.
     pub fn leave(&self, to: Away, on: Option<Spring>, after: Duration, time: Duration, run_up: Option<f32>) -> Result<()> {
         self.gone.set(Some(Instant::now() + after + time));
-        let back = |way: f32| run_up.map(|r| -way * r);
-        go_at(&self.visual, h!("Offset.X"), None, to.x, on, after, back(to.x))?;
-        go_at(&self.visual, h!("Offset.Y"), None, to.y, on, after, back(to.y))?;
+        let back = run_up.map(|r| Vector3 { X: -to.x * r, Y: -to.y * r, Z: 0.0 });
+        go_v3(&self.visual, h!("Offset"), None, Vector3 { X: to.x, Y: to.y, Z: 0.0 }, on, after, back)?;
         scale(&self.visual, None, to.scale, on, after)?;
         fade_late(&self.visual, 0.0, time, after)
     }
@@ -70,18 +70,21 @@ pub fn hop(v: &Visual, to: (f32, f32), time: Duration) -> Result<()> {
     let c = v.Compositor()?;
     let rise = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.75 }, Vector2 { X: 0.45, Y: 1.0 })?;
     let fall = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.55, Y: 0.0 }, Vector2 { X: 0.8, Y: 0.25 })?;
-    let move_through = |name: &HSTRING, keys: &[(f32, f32, &CubicBezierEasingFunction)]| -> Result<()> {
-        let a = c.CreateScalarKeyFrameAnimation()?;
-        for (t, x, e) in keys {
-            a.InsertKeyFrameWithEasingFunction(*t, *x, *e)?;
-        }
-        a.SetDuration(span(time))?;
-        v.StartAnimation(name, &a)
-    };
-    let (way, to, wide, high) = if to.0 != 0.0 { (h!("Offset.X"), to.0, h!("Scale.Y"), h!("Scale.X")) } else { (h!("Offset.Y"), to.1, h!("Scale.X"), h!("Scale.Y")) };
-    move_through(way, &[(0.08, 0.0, &fall), (0.36, to, &rise), (0.64, 0.0, &fall), (0.80, to * 0.16, &rise), (1.0, 0.0, &fall)])?;
-    move_through(wide, &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
-    move_through(high, &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
+    let across = to.0 != 0.0;
+    let (way, to) = if across { (h!("Offset.X"), to.0) } else { (h!("Offset.Y"), to.1) };
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    for (t, x, e) in [(0.08, 0.0, &fall), (0.36, to, &rise), (0.64, 0.0, &fall), (0.80, to * 0.16, &rise), (1.0, 0.0, &fall)] {
+        a.InsertKeyFrameWithEasingFunction(t, x, e)?;
+    }
+    a.SetDuration(span(time))?;
+    v.StartAnimation(way, &a)?;
+    let a = c.CreateVector3KeyFrameAnimation()?;
+    for (t, wide, high, e) in [(0.08, 1.08, 0.88, &fall), (0.24, 0.95, 1.07, &rise), (0.60, 0.98, 1.02, &fall), (0.70, 1.10, 0.88, &rise), (1.0, 1.0, 1.0, &rise)] {
+        let (x, y) = if across { (high, wide) } else { (wide, high) };
+        a.InsertKeyFrameWithEasingFunction(t, Vector3 { X: x, Y: y, Z: 1.0 }, e)?;
+    }
+    a.SetDuration(span(time))?;
+    v.StartAnimation(h!("Scale"), &a)
 }
 /// Sink by about so many pixels, in one of the four directions, and come back up: what it stands for went away.
 pub fn dip(v: &Visual, to: (f32, f32), on: Option<Spring>) -> Result<()> {
@@ -186,8 +189,17 @@ pub fn fly(gfx: &Rc<Gfx>, b: &Bitmap, k: f32, from: Rect, to: Rect, radius: f32,
     let (x, y) = (from.cx() - from.w * 0.35, from.cy() - from.h * 0.35);
     keys(h!("Offset.X"), x, from.x, to.x, &side)?;
     keys(h!("Offset.Y"), y, from.y, to.y, &down)?;
-    keys(h!("Scale.X"), 0.7, 1.0, small, &side)?;
-    keys(h!("Scale.Y"), 0.7, 1.0, small, &side)?;
+    let size = c.CreateVector3KeyFrameAnimation()?;
+    let both = |s: f32| Vector3 { X: s, Y: s, Z: 1.0 };
+    if fresh {
+        size.InsertKeyFrame(0.0, both(0.7))?;
+        size.InsertKeyFrameWithEasingFunction(0.24, both(1.0), &pop)?;
+    } else {
+        size.InsertKeyFrame(0.0, both(1.0))?;
+    }
+    size.InsertKeyFrameWithEasingFunction(1.0, both(small), &side)?;
+    size.SetDuration(span(time))?;
+    v.StartAnimation(h!("Scale"), &size)?;
     if fresh {
         let a = c.CreateScalarKeyFrameAnimation()?;
         [(0.0, 0.0), (0.12, 1.0), (1.0, 1.0)].iter().try_for_each(|(t, o)| a.InsertKeyFrame(*t, *o))?;

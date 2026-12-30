@@ -55,9 +55,9 @@ pub fn take(p: PWSTR) -> String {
     }
 }
 
-/// `%LOCALAPPDATA%\Mokabar`, or `SMOOTH_HOME` for tests and portable use.
+/// `%LOCALAPPDATA%\Mokabar`, or `MOKABAR_HOME` for tests and portable use.
 pub fn data_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("SMOOTH_HOME") {
+    if let Some(p) = std::env::var_os("MOKABAR_HOME") {
         return p.into();
     }
     local_dir().join(smooth_core::APP)
@@ -778,19 +778,39 @@ pub mod session {
         let able = unsafe { GetPwrCapabilities(&mut c) } && c.SystemS4 && c.HiberFilePresent && c.HiberFileType != HIBERFILE_REDUCED;
         able && super::reg_u32(super::HKEY_LOCAL_MACHINE, MENU, "ShowHibernateOption") != Some(0)
     }
-    /// With `recovery`, Windows shows its recovery options before it starts again.
+    /// With `recovery`, Windows shows its recovery options before it starts again. Open apps that can be restarted come back if that is
+    /// switched on in the sign-in options of Windows, where it is off at first.
     pub fn restart(recovery: bool) {
+        const SIGN_IN: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
         let _ = allow();
-        let how = EWX_REBOOT | EWX_RESTARTAPPS;
+        let reopen = super::reg_u32(super::HKEY_CURRENT_USER, SIGN_IN, "RestartApps") == Some(1);
         unsafe {
-            let _ = ExitWindowsEx(if recovery { how | EWX_BOOTOPTIONS } else { how }, SHTDN_REASON_FLAG_PLANNED);
+            let _ = ExitWindowsEx(restart_flags(recovery, reopen), SHTDN_REASON_FLAG_PLANNED);
         }
+    }
+    fn restart_flags(recovery: bool, reopen: bool) -> EXIT_WINDOWS_FLAGS {
+        let mut how = EWX_REBOOT;
+        if recovery {
+            how |= EWX_BOOTOPTIONS;
+        }
+        if reopen {
+            how |= EWX_RESTARTAPPS;
+        }
+        how
     }
     pub fn shut_down() {
         let _ = allow();
         unsafe {
             let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
         }
+    }
+
+    #[test]
+    fn a_restart_reopens_apps_only_if_wanted() {
+        assert_eq!(restart_flags(false, false), EWX_REBOOT);
+        assert_eq!(restart_flags(false, true), EWX_REBOOT | EWX_RESTARTAPPS);
+        assert_eq!(restart_flags(true, false), EWX_REBOOT | EWX_BOOTOPTIONS);
+        assert_eq!(restart_flags(true, true), EWX_REBOOT | EWX_BOOTOPTIONS | EWX_RESTARTAPPS);
     }
 }
 

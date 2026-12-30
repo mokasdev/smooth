@@ -1,6 +1,7 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
-//! Windows taskbar comes back.
-use smooth_platform::{original, taskbar, util};
+//! Windows taskbar comes back, and covered windows may stop painting again. Windows moves windows itself again, if we did so.
+use smooth_compose::beacon;
+use smooth_platform::{effects, original, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -11,13 +12,17 @@ use windows::Win32::System::Threading::*;
 /// What a program that has panicked ends with.
 pub const PANIC: u32 = 101;
 
+/// Time for others to notice what has changed.
+const SETTLE: Duration = Duration::from_secs(2);
+
 /// Tells a copy that is started after a crash how many there were in a row.
 const CRASHES: &str = "SMOOTH_CRASHES";
 
-fn spawn(how: &str, pid: u32, crashes: u32) {
+fn spawn(how: &str, pid: u32, crashes: u32, trial: bool) {
     if let Ok(exe) = std::env::current_exe() {
         // Its own process group, so closing a console does not take it along.
-        let _ = Command::new(exe).args([how, &pid.to_string()]).env(CRASHES, crashes.to_string()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+        let _ =
+            Command::new(exe).args([how, &pid.to_string()]).args(trial.then_some("--try")).env(CRASHES, crashes.to_string()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     }
 }
 fn crashes() -> u32 {
@@ -26,13 +31,13 @@ fn crashes() -> u32 {
     std::env::remove_var(CRASHES);
     n
 }
-pub fn start() {
-    spawn("--guard", std::process::id(), crashes());
+pub fn start(trial: bool) {
+    spawn("--guard", std::process::id(), crashes(), trial);
 }
 /// The guard is started by a process that ends at once. That way it belongs to nobody, and
 /// "End process tree" in Task Manager does not reach it.
-pub fn detach(pid: u32) {
-    spawn("--watch", pid, crashes());
+pub fn detach(pid: u32, trial: bool) {
+    spawn("--watch", pid, crashes(), trial);
 }
 
 /// Come back after a crash, but not in circles, and not when somebody ended it on purpose. Says how many crashes in a row
@@ -53,9 +58,18 @@ pub fn give_back() {
     }
 }
 
-/// The guard itself.
-pub fn watch(pid: u32) {
+/// For `--restore`.
+pub fn restore() {
+    effects::restore();
+    give_back();
+    beacon::reset(SETTLE);
+}
+
+/// The guard itself. A trial has changed nothing about the taskbar and is not started again.
+pub fn watch(pid: u32, trial: bool) {
     let before = crashes();
+    // Kept until this process ends.
+    let _mark = (!trial).then(|| unsafe { CreateMutexW(None, false, &watcher(pid)) });
     // It may have ended before we could look. Then nobody knows how, but the taskbar is still to be put back.
     let end = unsafe {
         OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(|p| {
@@ -69,12 +83,18 @@ pub fn watch(pid: u32) {
             (code, since.elapsed())
         })
     };
+    if trial {
+        return beacon::reset(SETTLE);
+    }
+    effects::tidy();
+    // Explorer may not answer for long, and the taskbar comes first, so neither waits for the other.
+    let reset = std::thread::Builder::new().spawn(|| beacon::reset(SETTLE));
     // The next copy may be there already, or come at any time. It looks after the taskbar itself.
     let put_back = || {
         if !running() {
             give_back();
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(SETTLE);
         if !running() {
             taskbar::settle();
         }
@@ -83,6 +103,7 @@ pub fn watch(pid: u32) {
         smooth_platform::wins::peek(None);
     }
     put_back();
+    let _ = reset.map(|r| r.join());
     let row = end.and_then(|(code, lived)| again(code, lived, before));
     if let (Some(row), false, Ok(exe)) = (row, running(), std::env::current_exe()) {
         let _ = Command::new(exe).env(CRASHES, row.to_string()).spawn();
@@ -95,6 +116,14 @@ pub fn watch(pid: u32) {
         }
         put_back();
     }
+}
+
+fn watcher(pid: u32) -> HSTRING {
+    original::mark(&format!("MokabarGuard{pid}"), &util::data_dir())
+}
+/// Whether there is somebody to clean up after this process, whatever happens to it.
+pub fn watching() -> bool {
+    original::held(&watcher(std::process::id()))
 }
 
 /// A number for the data folder.
@@ -110,15 +139,7 @@ pub fn running() -> bool {
 }
 /// `true` when this is the only instance using this data folder.
 pub fn alone() -> bool {
-    unsafe {
-        let Ok(m) = CreateMutexW(None, false, &name()) else { return false };
-        // Kept open until the process ends, but not if it belongs to somebody else: it would outlive them.
-        let ours = GetLastError() != ERROR_ALREADY_EXISTS;
-        if !ours {
-            let _ = CloseHandle(m);
-        }
-        ours
-    }
+    original::claim(&name())
 }
 /// Wait for a process to end, but not for longer than that.
 pub fn ended(pid: u32, time: Duration) -> bool {

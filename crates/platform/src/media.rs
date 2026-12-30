@@ -32,6 +32,9 @@ pub struct Track {
     pub sources: usize,
 }
 impl Track {
+    fn finished_clip(&self) -> bool {
+        !self.playing && self.duration > 0.0 && self.position >= self.duration && self.artist.is_empty() && !self.can_next && !self.can_prev
+    }
     pub fn now(&self) -> f64 {
         let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
         if self.duration > 0.0 {
@@ -424,7 +427,10 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, &all).ok()).filter(|t| !t.title.is_empty());
+            let now = watch
+                .as_ref()
+                .and_then(|w| read(&w.session, &song, &all).ok())
+                .filter(|t| !t.title.is_empty() && (!t.finished_clip() || picked.as_ref().is_some_and(|(s, app)| t.source.is_some() && place(&all, s, app, name) == t.source)));
             if now != last {
                 last = now.clone();
                 post(now);
@@ -441,6 +447,29 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_finished_clip_leaves_the_pill() {
+        let mut t = Track {
+            app: "video".into(),
+            title: "clip".into(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position: 5.0,
+            duration: 10.0,
+            at: Instant::now(),
+            can_next: false,
+            can_prev: false,
+            can_seek: true,
+            source: Some(0),
+            sources: 1,
+        };
+        assert!(!t.finished_clip());
+        t.position = t.duration;
+        assert!(t.finished_clip());
+        t.can_next = true;
+        assert!(!t.finished_clip());
+    }
     #[test]
     fn a_quiet_player_leaves_the_place_to_another() {
         let player = |app: &str, playing| Player { key: 0, app: app.into(), playing, can_play_pause: true, can_prev: true, can_next: true };

@@ -156,6 +156,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-stacked" => {
+            st.tasks[0].windows.push(2);
+            return Some(vec![]);
+        }
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;
             return Some(vec![]);
@@ -208,6 +212,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.pill.at_rest = AtRest::Nothing;
             return Some(vec![]);
         }
+        "bar-steam" | "bar-steam-paused" => {
+            demo_steam(st, name == "bar-steam-paused");
+            return Some(vec![]);
+        }
+        "steam" | "steam-paused" => {
+            demo_steam(st, name == "steam-paused");
+            What::Home
+        }
         "home" | "player" => {
             st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
             st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
@@ -218,6 +230,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
         }
         "calendar" => What::Calendar,
+        "calendar-lists" | "calendar-lists-month" => {
+            st.cfg.home.clock_lists = true;
+            st.month = name.ends_with("month");
+            What::Calendar
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -316,6 +333,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "start-phone" => {
+            st.cfg.search.phone_link = true;
             st.phone = PhoneState {
                 device_name: "Galaxy S23 FE".into(),
                 connected: true,
@@ -361,10 +379,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             };
             What::Start
         }
-        "search" => {
-            st.drafts.insert(Field::Search, TextBox::new("no"));
+        "search" | "search-time" => {
+            // The night in which the clocks go back.
+            let typed = if name == "search" { "no" } else { "2030-10-27 2:30 berlin to tokyo" };
+            st.drafts.insert(Field::Search, TextBox::new(typed));
             st.field = Some(Field::Search);
-            st.results = crate::search::results(st, "no");
+            st.results = crate::search::results(st, typed);
             What::Start
         }
         "code" => What::Code,
@@ -423,11 +443,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Switcher
         }
         "windows" => What::Windows("Notes".into()),
+        "windows-snapped" => {
+            let (left, right) = (rect(0.0, 0.0, 960.0, 1032.0), rect(960.0, 0.0, 960.0, 1032.0));
+            st.snaps = vec![os::wins::Snap { work: rect(0.0, 0.0, 1920.0, 1032.0), windows: vec![(61, left), (41, right)] }];
+            What::Windows("Notes".into())
+        }
         "media-preview" | "media-paused" => {
             let id = "MSEdge";
             st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
             st.owner.insert(401, id.into());
-            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1, topmost: false });
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
@@ -546,14 +571,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-recent" => {
             let files = [r"C:\Work\Garden.txt", r"C:\One\Letter.txt", r"C:\Two\Letter.txt"].map(String::from).to_vec();
-            st.jumps = vec![smooth_core::jumps::Group { title: tr("Recent").into(), jumps: smooth_core::jumps::documents(files) }];
+            st.jumps = vec![smooth_core::jumps::Group { title: tr("Recent").into(), tasks: false, jumps: smooth_core::jumps::documents(files) }];
             What::Menu(Menu::App("Notes".into()))
         }
         "settings-town" => {
             st.cfg.weather.town = None;
             What::Settings(Page::Feeds)
         }
-        "menu-sender" => What::Menu(Menu::Sender("Notes".into(), true)),
+        "menu-sender" => What::Menu(Menu::Sender { id: "Notes".into(), raw: "Notes".into(), flash: true }),
         "menu-tray" => {
             (st.in_tray, st.cfg.bar.by_tray) = (true, vec!["Notes".into()]);
             What::Menu(Menu::App("Notes".into()))
@@ -576,6 +601,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Menu(Menu::AppsFolder("Accessories".into()))
         }
         "menu-language" => What::Menu(Menu::Language),
+        "menu-minimize" => What::Menu(Menu::Minimize),
+        "menu-maximize" => What::Menu(Menu::Maximize),
         "menu-calendar" => What::Menu(Menu::Calendar),
         "menu-calendars" => What::Menu(Menu::SecondCalendar),
         "menu-fonts" => What::Menu(Menu::Fonts),
@@ -624,6 +651,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 st.only = one.map(|_| st.displays[1].key.clone());
                 What::Settings(page(one.unwrap_or(p))?)
             }
+            Some(("widget", "wallpaper")) if st.cfg.bar.wallpaper_engine => {
+                (st.wall_engine, st.wall_engine_running) = os::wallpaper_engine::status();
+                st.wall_active = os::wallpaper::active_all();
+                What::Widget(Island::Wallpaper)
+            }
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("island", i)) => What::Island(island(i)?),
             Some(("pill", mode)) => {
@@ -654,6 +686,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "music-line" => st.cfg.pill.progress = true,
                     "music-lyrics" => sing(st),
                     "music-keys" => st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false }),
+                    "music-video" => {
+                        let t = st.track.as_mut()?;
+                        (t.can_next, t.can_prev) = (false, false);
+                        st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
+                    }
                     "music-long" => {
                         st.track.as_mut()?.title = "Northern Lights over the Old Harbour".into();
                         st.keys = Some(Keys { monitor: 1, width: 0.0, hold: false });
@@ -687,6 +724,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     }
                     "stopwatch" => st.timer = Some(Timer::up(Duration::from_secs(754))),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
+                    "steam" | "steam-paused" => demo_steam(st, mode == "steam-paused"),
                     _ => {}
                 }
                 (st.cfg.alerts.agents, st.cfg.alerts.copilot) = (Agents::All, Agents::All);
@@ -728,6 +766,41 @@ fn quiet(st: &mut State) {
     (st.track, st.code, st.agents) = (None, None, None);
     st.events.clear();
     st.own.clear();
+}
+
+/// Synthetic Steam downloads with cover art for `--render`.
+fn demo_steam(st: &mut State, paused: bool) {
+    st.code = None;
+    st.toast = None;
+    st.timer = None;
+    let make_cover = |r0: f32, g0: f32, b0: f32, r1: f32, g1: f32, b1: f32| {
+        let (w, h) = (176u32, 84u32);
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let tx = x as f32 / w as f32;
+                let ty = y as f32 / h as f32;
+                let d = ((tx - 0.65).hypot((ty - 0.35) * 0.7) * 1.35).min(1.0);
+                let glow = (1.0 - ((tx - 0.28).hypot(ty - 0.45) * 2.2).min(1.0)).powi(2) * 45.0;
+                let r = (r0 + (r1 - r0) * d + glow).clamp(0.0, 255.0) as u8;
+                let g = (g0 + (g1 - g0) * d + glow * 0.7).clamp(0.0, 255.0) as u8;
+                let b = (b0 + (b1 - b0) * d + glow).clamp(0.0, 255.0) as u8;
+                bgra.extend_from_slice(&[b, g, r, 255]);
+            }
+        }
+        let px = Pixels { w, h, bgra };
+        let tint = smooth_core::color::accent(&px.rgba());
+        (Bitmap::new(w, h, px.bgra), tint)
+    };
+    let c1 = "demo:steam:1".to_string();
+    let c2 = "demo:steam:2".to_string();
+    st.steam_covers.insert(c1.clone(), Some(make_cover(196.0, 74.0, 152.0, 48.0, 32.0, 92.0)));
+    st.steam_covers.insert(c2.clone(), Some(make_cover(64.0, 168.0, 214.0, 22.0, 42.0, 74.0)));
+    let exe = [r"C:\Program Files (x86)\Steam\steam.exe"].into_iter().find(|p| std::path::Path::new(p).is_file()).map(String::from);
+    st.steam_downloads = vec![
+        os::steam::SteamDownload { appid: "2313700".into(), name: "Constance".into(), progress: 0.70, done: 980 << 20, total: 1400 << 20, paused, cover: Some(c1), exe: exe.clone() },
+        os::steam::SteamDownload { appid: "367520".into(), name: "Hollow Knight".into(), progress: 0.76, done: 1596 << 20, total: 2100 << 20, paused: true, cover: Some(c2), exe },
+    ];
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -835,6 +908,11 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                         p.inner(rect(a.x, a.y, a.w, h), |p| views::day(&mut Ui::new(p, &st, ctx)));
                         p.unclip();
                     }
+                    if let Some((a, h)) = out.side {
+                        p.clip(a);
+                        p.inner(rect(a.x, a.y, a.w, h), |p| views::calendar_side(&mut Ui::new(p, &st, ctx)));
+                        p.unclip();
+                    }
                 })?;
                 os::image::save_png(&dir.join(file("")), &Pixels { w, h, bgra })?;
                 for k in st.wanted.borrow_mut().drain() {
@@ -892,8 +970,9 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
+    let finish = st.finish();
+    p.fill_gradient(r, radius, &finish.tint, false);
+    p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, finish.rim[0].1);
 }
 
 /// One view the way the compositor would show it.
@@ -975,6 +1054,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
             p.inner(rect(r.x, r.y, r.w, h), |p| views::day(&mut Ui::new(p, st, ctx)));
             p.unclip();
         }
+        if let Some((r, h)) = out.side {
+            p.clip(r);
+            p.inner(rect(r.x, r.y, r.w, h), |p| views::calendar_side(&mut Ui::new(p, st, ctx)));
+            p.unclip();
+        }
     });
     out
 }
@@ -987,8 +1071,8 @@ fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
     }
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
     let s = edge.seat(screen, r);
-    let n = if *w == What::Start { 0.0 } else { 2.0 };
-    edge.place(screen, Seat { at: s.at + 5.0 + n * views::bar::SLOT, len: views::bar::SLOT, ..s })
+    let (n, slot) = (if *w == What::Start { 0.0 } else { 2.0 }, views::bar::slot(st));
+    edge.place(screen, Seat { at: s.at + 5.0 + n * slot, len: slot, ..s })
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
@@ -1031,7 +1115,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                 let sunk = edge.inward(if whole { -layout::sink(st) } else { 0.0 });
                 for (i, r) in &all {
                     let (r, what) = (r.offset(cut.0 + sunk.0, cut.1 + sunk.1), What::Island(*i));
-                    if !whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
+                    if !(whole || st.clear_bar()) || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
                         glass(p, st, r, views::radius(st, &what, (r.w, r.h)));
                     }
                     view(p, st, ctx, &what, r, 0.0);
@@ -1073,6 +1157,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.bar.always_show = vec!["Notes".into()];
     let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, language: "en", accent: None });
     st.rtl = smooth_core::i18n::rtl();
+    st.unfolds = vec![Fold::Sizes, Fold::Parts];
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
@@ -1113,8 +1198,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
     st.taskbar_pins = ids[..5].to_vec();
-    let jump = |label: &str| smooth_core::jumps::Jump { label: label.into(), ..Default::default() };
-    st.jumps = vec![smooth_core::jumps::Group { title: "Recent Folders".into(), jumps: ["Letters", "Recipes", "garden-planner [SSH: greenhouse]"].map(jump).to_vec() }];
+    let jump = |label: &str| smooth_core::jumps::Jump {
+        label: label.into(),
+        exe: r"C:\Windows\explorer.exe".into(),
+        icon: smooth_core::jumps::Icon { path: "shell32.dll", index: -4, ..Default::default() }.key(),
+        ..Default::default()
+    };
+    st.jumps = vec![smooth_core::jumps::Group { title: "Recent Folders".into(), tasks: false, jumps: ["Letters", "Recipes", "garden-planner [SSH: greenhouse]"].map(jump).to_vec() }];
     st.tasks = ids
         .iter()
         .enumerate()
@@ -1132,7 +1222,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
                 62 => "Recipes",
                 _ => "Ideas for the garden",
             };
-            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
+            st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1, topmost: false });
         }
     }
     st.left_out = vec![("MSEdge".into(), Aside::ClickThrough), ("Notes".into(), Aside::Asked)];
@@ -1356,7 +1446,7 @@ mod tests {
             for w in views {
                 let size = views::size(&st, &easel.gfx.shared, ctx, &w);
                 let out = easel.draw(&st, ctx, size, |ui| views::draw(ui, &w));
-                for (a, _) in out.body.into_iter().chain(out.day) {
+                for (a, _) in out.body.into_iter().chain(out.day).chain(out.side) {
                     seen += 1;
                     let m = rect(if rtl { a.x - crate::surface::MARGIN } else { a.right() }, a.y, crate::surface::MARGIN, a.h);
                     let over = |r: Rect| r.x < m.right() && r.right() > m.x && r.y < m.bottom() && r.bottom() > m.y;

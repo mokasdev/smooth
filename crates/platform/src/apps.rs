@@ -3,13 +3,17 @@ use crate::image::{self, Pixels};
 use crate::util::{reg_bytes, reg_keys, reg_text, reg_u32, take};
 use crate::Post;
 use smooth_core::removal::{self, Entries, Entry, Remove};
+use smooth_core::search;
 use smooth_core::tasks::{Shortcut, EXPLORER};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
+use windows::Win32::Storage::FileSystem::{
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_ATTRIBUTE_NORMAL, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
@@ -25,6 +29,8 @@ pub struct App {
     /// The name Windows knows it by, valid under `shell:AppsFolder`; a `steam:` link for games.
     pub id: String,
     pub name: String,
+    /// What it is called in English, if it comes with Windows and is shown by another name.
+    pub english: String,
     /// The program behind the shortcut, if there is one.
     pub target: String,
     /// That program starts other apps too, and only the arguments of the shortcut say which.
@@ -154,6 +160,34 @@ pub fn sort_into_folders(apps: &mut [App]) {
     }
 }
 
+/// The shortcuts of Windows by the name they are shown by, in small letters. On the disk they all have their English one.
+fn names_on_disk() -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for root in [&FOLDERID_CommonPrograms, &FOLDERID_Programs].into_iter().filter_map(known_dir) {
+        renamed_in(&root, 0, &mut out);
+    }
+    out
+}
+fn renamed_in(folder: &Path, depth: u32, out: &mut HashMap<String, String>) {
+    let ini = std::fs::read(folder.join("desktop.ini")).unwrap_or_default();
+    let ini = ini.strip_prefix(&[0xff, 0xfe]).map_or_else(|| String::from_utf8_lossy(&ini).into_owned(), crate::util::utf16);
+    for (file, shown) in smooth_core::applist::renamed(&ini) {
+        if let (Some(shown), Some(name)) = (indirect(shown), Path::new(file).file_stem()) {
+            out.insert(shown.to_lowercase(), name.to_string_lossy().into_owned());
+        }
+    }
+    for f in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if depth < 5 && f.file_type().is_ok_and(|t| t.is_dir()) {
+            renamed_in(&f.path(), depth + 1, out);
+        }
+    }
+}
+/// The text behind an address such as `@shell32.dll,-22022`, in the language of Windows.
+fn indirect(text: &str) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    unsafe { SHLoadIndirectString(&HSTRING::from(text), &mut buf, None) }.is_ok().then(|| crate::util::text(&buf))
+}
+
 /// Everything in the Start menu's app list, and the programs on the desktop.
 pub fn installed() -> Vec<App> {
     let read = || -> Result<Vec<(App, bool)>> {
@@ -204,7 +238,14 @@ pub fn installed() -> Vec<App> {
             _ => Remove::No,
         };
     }
-    with_explorer(v)
+    let mut v = with_explorer(v);
+    let files = names_on_disk();
+    for a in &mut v {
+        let file = files.get(&a.name.to_lowercase()).map(String::as_str);
+        let name = search::english(&a.id).or_else(|| file.and_then(search::english)).or(file);
+        a.english = name.filter(|n| *n != a.name).unwrap_or_default().into();
+    }
+    v
 }
 /// Windows can leave Explorer out of its list, and then a pin of it had neither a picture nor anything to start.
 /// A list with nothing in it could not be read, and stays empty, as pins are only held against one that could.
@@ -375,9 +416,7 @@ fn bare(id: &str, px: i32, light: bool) -> Option<Pixels> {
         return None;
     }
     // The manifest may name a place that only the index of the package knows.
-    let mut buf = [0u16; 1024];
-    let ask = format!("@{{{name}?ms-resource:///Files/{}}}", logo.replace('\\', "/"));
-    let real = unsafe { SHLoadIndirectString(&HSTRING::from(ask), &mut buf, None) }.is_ok().then(|| PathBuf::from(crate::util::text(&buf)));
+    let real = indirect(&format!("@{{{name}?ms-resource:///Files/{}}}", logo.replace('\\', "/"))).map(PathBuf::from);
     // Pictures for a certain scale can be in a package of their own, and these in the main one.
     let main = Path::new(&prop(&i, &PACKAGE_PLACE)).join(&logo);
     real.into_iter().chain([main]).filter(|p| p.is_absolute()).find_map(|p| {
@@ -387,6 +426,30 @@ fn bare(id: &str, px: i32, light: bool) -> Option<Pixels> {
         let best = unplated(names.iter().map(String::as_str), &stem, px as u32, light)?;
         image::load(&dir.join(best).to_string_lossy(), px as u32).ok()
     })
+}
+
+/// Where the package of an app is installed, and what a picture named in it really is: the index of the package knows
+/// several sizes of the same.
+pub(crate) fn package_file(id: &str, way: &str) -> Option<(PathBuf, PathBuf)> {
+    let i: IShellItem2 = item(id).ok()?.cast().ok()?;
+    let (place, name) = (prop(&i, &PACKAGE_PLACE), prop(&i, &PACKAGE_NAME));
+    let place = Some(PathBuf::from(place)).filter(|p| p.is_absolute())?;
+    let mut buf = [0u16; 1024];
+    let ask = format!("@{{{name}?ms-resource:///Files/{}}}", way.replace('\\', "/"));
+    let real = !name.is_empty() && unsafe { SHLoadIndirectString(&HSTRING::from(ask), &mut buf, None) }.is_ok();
+    let file = if real { PathBuf::from(crate::util::text(&buf)) } else { place.join(way) };
+    Some((place, file))
+}
+/// The picture Windows has for files with that ending. No file is looked at, there need not be one.
+pub fn kind_icon(end: &str) -> Option<Pixels> {
+    unsafe {
+        let mut found = SHFILEINFOW::default();
+        let how = SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES;
+        SHGetFileInfoW(&HSTRING::from(format!("a{end}")), FILE_ATTRIBUTE_NORMAL, Some(&mut found), size_of::<SHFILEINFOW>() as u32, how);
+        let p = image::from_hicon(found.hIcon);
+        let _ = DestroyIcon(found.hIcon);
+        p
+    }
 }
 
 /// The icon of an app id or of any file. `px` is the wanted size in pixels, `light` what it is to be seen on.
@@ -446,7 +509,7 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         p
     }
 }
-fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
+pub(crate) fn in_file(path: impl Param<PCWSTR>, index: i32, px: i32) -> Option<Pixels> {
     unsafe {
         let mut h = HICON::default();
         SHDefExtractIconW(path, index, 0, Some(&mut h), None, px as u32).ok().ok()?;
@@ -877,6 +940,16 @@ impl Drop for Source {
 pub(crate) fn known_dir(id: &GUID) -> Option<PathBuf> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
 }
+/// Desktop senders can identify an executable relative to a known folder before Start has been indexed.
+pub fn sender_exe(id: &str) -> Option<String> {
+    let (prefix, rest) = id.strip_prefix('{')?.split_once("}\\")?;
+    let rest = Path::new(rest);
+    if !rest.extension()?.eq_ignore_ascii_case("exe") || !rest.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let folder = [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, FOLDERID_LocalAppData].into_iter().find(|f| prefix.eq_ignore_ascii_case(&format!("{f:?}")))?;
+    Some(known_dir(&folder)?.join(rest).to_string_lossy().into_owned())
+}
 fn steam_dirs() -> Vec<PathBuf> {
     steam_libs().into_iter().map(|l| l.join("steamapps")).filter(|d| d.is_dir()).take(8).collect()
 }
@@ -1025,6 +1098,21 @@ mod tests {
         assert!(with_explorer(vec![]).is_empty());
         let listed = App { id: EXPLORER.to_lowercase(), ..Default::default() };
         assert_eq!(with_explorer(vec![listed.clone()]), [listed]);
+    }
+    #[test]
+    fn the_shortcuts_of_windows_have_an_english_name_on_the_disk() {
+        let dir = std::env::temp_dir().join(format!("smooth-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("System Tools")).unwrap();
+        // Windows itself writes them in both ways.
+        let wide = "\u{feff}[LocalizedFileNames]\r\nCommand Prompt.lnk=@%SystemRoot%\\system32\\shell32.dll,-22022\r\nGone.lnk=@nothing.dll,-1\r\n";
+        std::fs::write(dir.join("desktop.ini"), wide.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).unwrap();
+        std::fs::write(dir.join("System Tools").join("Desktop.ini"), "\r\n[LocalizedFileNames]\r\nRun.lnk=Ausf\u{fc}hren\r\n").unwrap();
+        let mut names = HashMap::new();
+        renamed_in(&dir, 0, &mut names);
+        let _ = std::fs::remove_dir_all(&dir);
+        // How it is shown depends on the Windows this runs on.
+        let shown = indirect(r"@%SystemRoot%\system32\shell32.dll,-22022").unwrap().to_lowercase();
+        assert_eq!(names, [(shown, "Command Prompt".to_string()), ("ausf\u{fc}hren".into(), "Run".into())].into());
     }
     #[test]
     fn programs_with_and_without_an_icon() {

@@ -101,10 +101,35 @@ pub fn run_dialog() -> bool {
         std::thread::sleep(Duration::from_millis(20));
         if let Some(h) = dialogs().into_iter().find(|h| !before.contains(h)) {
             crate::util::foreground(h);
+            if let Some(layout) = default_input() {
+                unsafe {
+                    let _ = PostMessageW(Some(h), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(layout.0 as isize));
+                }
+            }
             return true;
         }
     }
     false
+}
+
+fn default_input() -> Option<windows::Win32::UI::Input::KeyboardAndMouse::HKL> {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{LoadKeyboardLayoutW, KLF_NOTELLSHELL};
+    let tip = crate::util::reg_text(HKEY_CURRENT_USER, r"Control Panel\International\User Profile", "InputMethodOverride")?;
+    let id = layout_id(&tip)?;
+    unsafe { LoadKeyboardLayoutW(&HSTRING::from(id), KLF_NOTELLSHELL).ok() }
+}
+
+fn layout_id(tip: &str) -> Option<&str> {
+    let (_, id) = tip.split_once(':')?;
+    (id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(id)
+}
+
+#[test]
+fn only_plain_layouts_come_out_of_a_tip() {
+    assert_eq!(layout_id("0409:00000409"), Some("00000409"));
+    assert_eq!(layout_id("0804:{0055AAB0-EACB-46DB-9BB4-1B97FC046D02}{89E1D5C2-A068-44B6-B820-F8406C8A4706}"), None);
+    assert_eq!(layout_id("0409"), None);
 }
 
 fn data(h: HWND) -> APPBARDATA {
@@ -219,7 +244,7 @@ fn cover_one(h: HWND) -> bool {
     }
     seen
 }
-fn alpha(h: HWND) -> Option<u8> {
+pub(crate) fn alpha(h: HWND) -> Option<u8> {
     let (mut a, mut how) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
     unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut how)) }.ok()?;
     how.contains(LWA_ALPHA).then_some(a)
@@ -455,7 +480,9 @@ impl Strip {
             d.uEdge = edge;
             d.rc = rc;
             // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            if !crate::tray::set_appbar(&d) {
+                unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            }
         });
     }
 }

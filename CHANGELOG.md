@@ -1,7 +1,7 @@
 # Changes
 
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
-those who use Smooth: what they will notice, in plain words.
+those who use Mokabar: what they will notice, in plain words.
 
 ## Unreleased
 
@@ -14,6 +14,15 @@ those who use Smooth: what they will notice, in plain words.
   (2020), mice behind a HyperPolling receiver of Razer, the Rapoo MT760, the
   ATK YOGO 75 Pro and keyboards whose receiver calls itself "Wireless Gaming Keyboard". Two of the same model have numbers.
 - The pill can say when the battery of a wireless device is low, and each device has a switch for that. All of it is under Settings → Devices.
+
+## 0.7.2
+
+### Mokabar
+
+- The transparent bar leaves the wallpaper visible. Smooth and Mokabar no longer start over each other with their default profiles.
+- Muting an app also covers tray balloons and notifications sent under its registered executable path.
+- Updates come from mokasdev/smooth. If the new version fails to start, Mokabar keeps a runnable file in place during rollback.
+- Home now offers three panel heights. Calendar reminders appear in the notification list, and the memory meter can appear only during sustained high usage.
 
 ## 0.7.1
 

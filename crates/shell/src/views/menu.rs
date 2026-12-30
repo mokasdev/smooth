@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine, Maximize, Minimize};
 use smooth_core::i18n::tr;
 use smooth_core::jumps;
 use smooth_core::removal::{self, Remove};
@@ -15,6 +15,8 @@ use smooth_platform::util;
 
 struct Item {
     glyph: char,
+    /// The key of a picture to show instead, once it is there.
+    icon: String,
     label: String,
     act: Act,
     bad: bool,
@@ -45,9 +47,9 @@ pub fn program(p: &Process) -> Option<Act> {
     p.exe.contains('\\').then(|| Act::Open(What::Menu(Menu::Program(p.clone()))))
 }
 fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
-    let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false });
+    let i = |glyph, label: &str, act| Some(Item { glyph, icon: String::new(), label: label.into(), act, bad: false });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, icon: String::new(), label: label.into(), act, bad: true });
+    let says = |glyph, label| Some(Item { glyph, icon: String::new(), label, act: Act::None, bad: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -58,12 +60,13 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             // Above the rest, as on the taskbar of Windows. The other lines need about 400 pixels.
             let most = (((ctx.h - 480.0) / ROW) as usize).clamp(3, 12);
             for group in jumps::fit(&st.jumps, most, &["New window", tr("New window")]) {
-                let glyph = if group.title.is_empty() { g::RIGHT } else { g::CLOCK };
+                let glyph = if group.tasks { g::RIGHT } else { g::CLOCK };
                 if !group.title.is_empty() {
                     v.push(i(QUESTION, &group.title, Act::None));
                 }
                 let act = |j: &jumps::Jump| if j.exe.is_empty() { Act::Document(id.clone(), j.args.clone()) } else { Act::Jump(j.exe.clone(), j.args.clone()) };
-                v.extend(group.jumps.iter().map(|j| i(glyph, &j.label, act(j))));
+                let icon = |j: &jumps::Jump| if st.cfg.bar.jump_icons { j.icon.clone() } else { String::new() };
+                v.extend(group.jumps.iter().map(|j| Some(Item { glyph, icon: icon(j), label: j.label.clone(), act: act(j), bad: false })));
                 v.push(None);
             }
             if open && !game {
@@ -155,7 +158,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, icon: String::new(), label: question(st, id), act: Act::None, bad: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::Program(p) => {
@@ -219,6 +222,16 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
+        Menu::Minimize => {
+            let line =
+                |of: Minimize| i(if st.cfg.look.minimize == of { g::CHECK } else { NONE }, super::settings::minimize_name(of), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.look.minimize = of)));
+            Minimize::ALL.iter().map(|of| line(*of)).collect()
+        }
+        Menu::Maximize => {
+            let line =
+                |of: Maximize| i(if st.cfg.look.maximize == of { g::CHECK } else { NONE }, super::settings::maximize_name(of), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.look.maximize = of)));
+            Maximize::ALL.iter().map(|of| line(*of)).collect()
+        }
         Menu::Calendar => {
             let line = |of: Calendar| {
                 i(if st.cfg.general.calendar == of { g::CHECK } else { NONE }, super::settings::calendar_name(of), Act::Set(std::rc::Rc::new(move |c: &mut Config| c.general.calendar = of)))
@@ -256,7 +269,12 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 i(g::POWER, tr("Shut down or sign out"), Act::Open(What::Menu(Menu::SystemPower))),
                 i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
+                None,
+                i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(super::bar::START.into())),
             ]);
+            if st.cfg.bar.start_button != smooth_core::config::StartButton::Smooth || st.cfg.bar.icons.contains_key(super::bar::START) {
+                v.push(i(g::RESTART, tr("Original icon"), Act::ResetIcon(super::bar::START.into())));
+            }
             v
         }
         Menu::Screens => {
@@ -346,10 +364,11 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
-        Menu::Sender(id, flash) => {
-            let mut v = vec![i(if st.cfg.alerts.muted.contains(id) { g::CHECK } else { g::MUTE }, &tr("Keep {} quiet").replace("{}", &st.app_name(id)), Act::Hush(id.clone(), false))];
+        Menu::Sender { id, raw, flash } => {
+            let hush = |flash| Act::Hush { id: id.clone(), raw: raw.clone(), flash };
+            let mut v = vec![i(if st.muted(id, raw) { g::CHECK } else { g::MUTE }, &tr("Keep {} quiet").replace("{}", &st.app_name(id)), hush(false))];
             if *flash {
-                v.push(i(g::HIDE, tr("Ignore when it flashes"), Act::Hush(id.clone(), true)));
+                v.push(i(g::HIDE, tr("Ignore when it flashes"), hush(true)));
             }
             v
         }
@@ -554,7 +573,10 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
-        if i.glyph != NONE {
+        let picture = if i.icon.is_empty() { None } else { ui.st.icon(&i.icon) };
+        if let Some(b) = picture {
+            ui.p.image_fit(&b, place.center(16.0, 16.0), 1.0);
+        } else if i.glyph != NONE {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
@@ -565,6 +587,19 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn system_menu_targets_start_and_only_offers_reset_for_a_custom_icon() {
+        use smooth_core::config::StartButton;
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.);
+        let has_reset = |st: &State| items(st, ctx, &Menu::System).iter().flatten().any(|i| matches!(&i.act, Act::ResetIcon(id) if id == super::super::bar::START));
+        assert!(!has_reset(&st));
+        st.cfg.bar.start_button = StartButton::Picture;
+        assert!(has_reset(&st));
+        let menu = items(&st, ctx, &Menu::System);
+        assert!(menu.iter().flatten().any(|i| matches!(&i.act, Act::ChooseIcon(id) if id == super::super::bar::START)));
+    }
+
     #[test]
     fn the_typeface_in_use_comes_first_and_only_once() {
         let mut st = crate::ui::tests::state();

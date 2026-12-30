@@ -68,6 +68,13 @@ impl Edge {
     }
 }
 
+/// The corner at the end of a bar of that length, or at its beginning. It keeps to the margin beside the islands, but never
+/// gets so narrow that the pointer misses it.
+pub fn corner(bar: f32, first: bool, margin: f32, deep: f32) -> Seat {
+    let len = margin.clamp(2.0, 8.0);
+    Seat { at: if first { 0.0 } else { bar - len }, len, off: 0.0, deep }
+}
+
 /// Left, top, right and bottom, in pixels.
 pub type Sides = [i32; 4];
 
@@ -188,6 +195,12 @@ pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
     i
 }
 
+/// The centre closest to a point, for things that lie in rows.
+pub fn nearest(centres: &[(f32, f32)], (x, y): (f32, f32)) -> Option<usize> {
+    let far = |i: &usize| (centres[*i].0 - x).hypot(centres[*i].1 - y);
+    (0..centres.len()).min_by(|a, b| far(a).total_cmp(&far(b)))
+}
+
 /// `now` is a new order for some of `all`: they share the places they had, and those that are new come last.
 pub fn reorder(all: &[String], now: &[String]) -> Vec<String> {
     let mut next = now.iter();
@@ -209,6 +222,61 @@ pub fn land(size: (f32, f32), at: (f32, f32), work: Rect) -> Rect {
     let (w, h) = (size.0.min(work.w), size.1.min(work.h));
     let within = |v: f32, a: f32, b: f32| v.clamp(a, b.max(a)).round();
     rect(within(at.0 - w / 2.0, work.x, work.right() - w), within(at.1 - h / 2.0, work.y, work.bottom() - h), w, h)
+}
+
+/// Which of these windows, front to back, sit side by side and fill `work` together, as a snap
+/// layout leaves them: indices of each such group, the front one first. A window that covers a
+/// group or hides behind one belongs to none.
+pub fn snap_groups(work: Rect, wins: &[Rect]) -> Vec<Vec<usize>> {
+    const EDGE: f32 = 8.0;
+    let full = work.w * work.h;
+    let inside = |r: &Rect| r.x >= work.x - EDGE && r.y >= work.y - EDGE && r.right() <= work.right() + EDGE && r.bottom() <= work.bottom() + EDGE;
+    let shared = |a: &Rect, b: &Rect| (a.right().min(b.right()) - a.x.max(b.x)).max(0.0) * (a.bottom().min(b.bottom()) - a.y.max(b.y)).max(0.0);
+    let mut left: Vec<usize> = (0..wins.len()).filter(|&i| inside(&wins[i]) && wins[i].w * wins[i].h < full * 0.95).collect();
+    let mut groups = vec![];
+    // The front window may be one over them, so each is tried as the first of a group.
+    let from = |left: &[usize], s: usize| {
+        let (mut group, mut covered) = (Vec::<usize>::new(), 0.0);
+        for &i in &left[s..] {
+            let r = &wins[i];
+            if group.iter().all(|&j| shared(r, &wins[j]) < EDGE * r.h.min(r.w)) {
+                group.push(i);
+                covered += r.w * r.h;
+            }
+        }
+        (group.len() >= 2 && covered >= full * 0.97).then_some(group)
+    };
+    while let Some(group) = (0..left.len()).find_map(|s| from(&left, s)) {
+        left.retain(|i| !group.contains(i));
+        groups.push(group);
+    }
+    groups
+}
+
+/// How a window of a snap group is found again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    Gone,
+    Minimised,
+    /// Snapped, and seen there.
+    Snapped(Rect),
+    /// Neither snapped nor minimised.
+    Loose,
+}
+/// Whether a snap group seen before still stands while some of it is minimised: a minimised window
+/// is snapped no more, so its group is told by the rest, which has to be where it was.
+pub fn still_a_group(members: &[(isize, Rect)], seen: impl Fn(isize) -> Seen) -> bool {
+    let near = |a: &Rect, b: &Rect| (a.x - b.x).abs() < 2.0 && (a.y - b.y).abs() < 2.0 && (a.w - b.w).abs() < 2.0 && (a.h - b.h).abs() < 2.0;
+    let mut minimised = false;
+    let all = members.iter().all(|(h, r)| match seen(*h) {
+        Seen::Minimised => {
+            minimised = true;
+            true
+        }
+        Seen::Snapped(now) => near(&now, r),
+        Seen::Gone | Seen::Loose => false,
+    });
+    all && minimised
 }
 
 /// Tight bounding box `(x, y, w, h)` covering `boxes`, clamped to `0..w` and `0..h`.
@@ -261,6 +329,19 @@ pub fn above_keyboard(screen: (i32, i32, i32, i32), keyboard: (i32, i32, i32, i3
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_corner_reaches_the_end_of_every_edge() {
+        let screen = (1920.0, 1080.0);
+        for (edge, last) in [(Edge::Bottom, (1919.9, 1079.9)), (Edge::Top, (1919.9, 0.1)), (Edge::Left, (0.1, 1079.9)), (Edge::Right, (1919.9, 1079.9))] {
+            for (margin, len) in [(8.0, 8.0), (24.0, 8.0), (5.0, 5.0), (0.0, 2.0)] {
+                let s = corner(edge.turn(screen).0, false, margin, 60.0);
+                let r = edge.place(screen, s);
+                assert!(s.len == len && r.contains(last.0, last.1), "{edge:?} {margin}: {r:?}");
+            }
+        }
+        let first = Edge::Bottom.place(screen, corner(screen.0, true, 8.0, 60.0));
+        assert!(first.contains(0.1, 1079.9) && first.right() == 8.0);
+    }
     #[test]
     fn a_place_is_the_same_seen_from_every_edge() {
         let screen = (1920.0, 1080.0);
@@ -327,6 +408,38 @@ mod tests {
         assert_eq!(land((800.0, 600.0), (-1919.0, 361.0), work), rect(-1920.0, 360.0, 800.0, 600.0));
         assert_eq!(land((800.0, 600.0), (-1.0, 1399.0), work), rect(-800.0, 800.0, 800.0, 600.0));
         assert_eq!(land((2560.0, 1400.0), (-5.0, 900.0), work), work);
+    }
+    #[test]
+    fn windows_that_fill_the_screen_side_by_side_are_a_group() {
+        let work = rect(0.0, 0.0, 1920.0, 1032.0);
+        let (left, right) = (rect(0.0, 0.0, 960.0, 1032.0), rect(960.0, 0.0, 960.0, 1032.0));
+        assert_eq!(snap_groups(work, &[left, right]), vec![vec![0, 1]]);
+        // Three of them, one half and two quarters.
+        let (top, bottom) = (rect(960.0, 0.0, 960.0, 516.0), rect(960.0, 516.0, 960.0, 516.0));
+        assert_eq!(snap_groups(work, &[top, left, bottom]), vec![vec![0, 1, 2]]);
+        // A window in front of them leaves them a group but is not in it; one behind them neither.
+        let loose = rect(300.0, 200.0, 800.0, 600.0);
+        assert_eq!(snap_groups(work, &[loose, left, right, loose]), vec![vec![1, 2]]);
+        // A gap is no group, and neither is a single maximised window.
+        assert!(snap_groups(work, &[left, top]).is_empty());
+        assert!(snap_groups(work, &[work, left]).is_empty());
+        // A second group under the first.
+        let (a, b) = (rect(0.0, 0.0, 640.0, 1032.0), rect(640.0, 0.0, 1280.0, 1032.0));
+        assert_eq!(snap_groups(work, &[left, right, a, b]), vec![vec![0, 1], vec![2, 3]]);
+    }
+    #[test]
+    fn a_group_stays_while_part_of_it_is_minimised() {
+        let (left, right) = (rect(0.0, 0.0, 960.0, 1032.0), rect(960.0, 0.0, 960.0, 1032.0));
+        let group = [(1, left), (2, right)];
+        let at = |a: Seen, b: Seen| move |h| if h == 1 { a } else { b };
+        assert!(still_a_group(&group, at(Seen::Minimised, Seen::Snapped(right))));
+        assert!(still_a_group(&group, at(Seen::Minimised, Seen::Minimised)));
+        // Nothing minimised: then its shape says whether it is a group, not this.
+        assert!(!still_a_group(&group, at(Seen::Snapped(left), Seen::Snapped(right))));
+        // The rest has moved, was dragged out of its place, or is gone.
+        assert!(!still_a_group(&group, at(Seen::Minimised, Seen::Snapped(left))));
+        assert!(!still_a_group(&group, at(Seen::Minimised, Seen::Loose)));
+        assert!(!still_a_group(&group, at(Seen::Minimised, Seen::Gone)));
     }
     fn it(k: char, w: f32) -> Item<char> {
         Item { kind: k, w }
@@ -430,6 +543,19 @@ mod tests {
         let mut v = vec![1, 2, 3, 4];
         move_item(&mut v, 0, 2);
         assert_eq!(v, [2, 3, 1, 4]);
+    }
+    #[test]
+    fn what_goes_between_the_bar_and_the_overflow_takes_the_place_below_the_pointer() {
+        let c = [(50.0, 50.0), (134.0, 50.0), (50.0, 136.0)];
+        assert_eq!([(95.0, 60.0), (60.0, 100.0), (900.0, -40.0)].map(|p| nearest(&c, p)), [Some(1), Some(2), Some(1)]);
+        assert_eq!(nearest(&[], (0.0, 0.0)), None);
+        // Three are on the bar, the others behind it. Whoever comes from there pushes the last one out, and the other way round.
+        let moved = |from, to| {
+            let mut all: Vec<char> = "abcdef".chars().collect();
+            move_item(&mut all, from, to);
+            all.into_iter().collect::<String>()
+        };
+        assert_eq!((moved(4, 1), moved(0, 3)), ("aebcdf".into(), "bcdaef".into()));
     }
     #[test]
     fn input_bounds_tightly_wraps_active_regions() {

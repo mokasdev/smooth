@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::g;
 use smooth_core::i18n::{pair, tr};
 use smooth_core::removal::Remove;
-use smooth_core::{calc, quickadd, search};
+use smooth_core::{calc, quickadd, search, world};
 use smooth_platform::apps::App;
 
 /// Pages of Windows settings and tools people look for: the name, what they might type instead, separated by commas, and
@@ -38,11 +38,15 @@ const PAGES: &[(&str, &str, &str, char)] = &[
     ("Sign-in options", "password, PIN, fingerprint", "ms-settings:signinoptions", g::KEY),
     ("Privacy and security", "camera, location, permissions", "ms-settings:privacy", g::SHIELD),
     ("Windows Security", "antivirus, firewall, virus scan", "windowsdefender:", g::SHIELD),
+    ("Core isolation", "memory integrity", "windowsdefender://coreisolation", g::SHIELD),
     ("Device encryption", "BitLocker", "ms-settings:deviceencryption", g::LOCK),
     ("Notifications", "do not disturb", "ms-settings:notifications", g::BELL),
     ("Accessibility", "text size, magnifier, animation effects, contrast", "ms-settings:easeofaccess", g::ACCESS),
     ("Night light", "", "ms-settings:nightlight", g::NIGHT),
     ("Taskbar", "", "ms-settings:taskbar", g::APPS),
+    ("Multitasking", "snap windows, virtual desktops", "ms-settings:multitasking", g::TASK_VIEW),
+    ("Clipboard", "clipboard history", "ms-settings:clipboard", g::PASTE),
+    ("Game mode", "", "ms-settings:gaming-gamemode", g::GAMEPAD),
     ("About this PC", "computer name, Windows version, system information", "ms-settings:about", g::INFO),
     ("Device Manager", "drivers", "devmgmt.msc", g::CPU),
     ("Computer Management", "", "compmgmt.msc", g::SCREEN),
@@ -134,6 +138,39 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+/// The time somewhere else, or here when it is another there. `now` is the clock of this computer: another day is named.
+fn elsewhere(st: &State, a: &world::Answer, now: i64, score: i32) -> Hit {
+    let clock = |c: &world::Clock, today: i64| {
+        let time = st.clock(smooth_core::date::minutes(c.secs));
+        if world::same_day(c.secs, today) {
+            time
+        } else {
+            format!("{} · {time}", smooth_core::i18n::capital(&st.long_date(smooth_core::date::Date::of(c.secs))))
+        }
+    };
+    let place = |c: &world::Clock| {
+        let utc = world::utc(c.offset);
+        if c.place.is_empty() || c.place == utc {
+            utc
+        } else {
+            format!("{} ({utc})", c.place)
+        }
+    };
+    let odd = a.odd.map(|odd| match odd {
+        world::Odd::Twice => tr("Comes twice, as the clocks go back"),
+        world::Odd::Never => tr("Left out, as the clocks go forward"),
+    });
+    let about = match (&a.from, odd) {
+        // Two such answers only differ in where the time is from.
+        (Some(from), Some(odd)) => format!("{} · {odd}", smooth_core::i18n::together(format!("{} {}", clock(from, a.to.secs), place(from)))),
+        (Some(from), None) => smooth_core::i18n::together(format!("{} {} → {}", clock(from, a.to.secs), place(from), place(&a.to))),
+        _ if a.ahead == 0 => place(&a.to),
+        _ => format!("{} · {}", place(&a.to), smooth_core::i18n::together(world::ahead(a.ahead))),
+    };
+    let copy = st.clock(smooth_core::date::minutes(a.to.secs));
+    hit(&clock(&a.to, now), &about, IconRef::Glyph(g::CLOCK), tr("Result"), Act::Copy(copy), score)
+}
+
 /// The score of a search on the web, which is there for want of something better.
 const LAST: i32 = 40;
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
@@ -156,6 +193,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x, comma);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
+    let now = smooth_platform::util::now();
+    for (i, a) in world::answer(q, now, &smooth_platform::zones::rule).iter().enumerate() {
+        v.push(elsewhere(st, a, smooth_platform::util::to_local(now), 995 - i as i32));
+    }
     let words: Vec<&str> = q.split_whitespace().collect();
     if let Some(s) = quickadd::timer(q) {
         v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::i18n::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
@@ -169,11 +210,20 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let score = |name: &str| search::score(q, name).max(mistaken(name));
     let habits = st.habits.lifts(q);
     let habit = |what: &str| habits.get(what).copied().unwrap_or(0);
+    let mut matched = vec![];
     for a in &st.apps {
-        if let Some(s) = score(&a.name).max(search::program_score(q, &a.target)) {
+        let own = score(&a.name).max(search::program_score(q, &a.target));
+        // Among equals, what is shown by this name comes first.
+        let english = score(&a.english).map(|s| s - 1).filter(|s| own.is_none_or(|o| o < *s));
+        if let Some(s) = english.or(own) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, a, s + known + habit(&a.id)));
+            let mut h = app_hit(st, a, s + known + habit(&a.id));
+            if english.is_some() {
+                h.sub = a.english.clone();
+            }
+            v.push(h);
+            matched.push(a);
         }
     }
     let commands: [(&'static str, char, Act); 18] = [
@@ -218,8 +268,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             search::score(q, tr(name)).max(search::score(q, name)).max(called.map(|s| s - 25)).max(file)
         };
         let Some(s) = found(q).max(bare.and_then(found)).max(mistaken(tr(name))).max(mistaken(name)) else { continue };
-        // Windows has some of its tools among its apps.
-        if tool && st.apps.iter().any(|a| a.target.rsplit('\\').next().is_some_and(|f| f.eq_ignore_ascii_case(url))) {
+        // Windows has some of its tools among its apps, and does not always say which program is behind one.
+        let same =
+            |a: &&App| a.target.rsplit('\\').next().is_some_and(|f| f.eq_ignore_ascii_case(url)) || [&a.name, &a.english].iter().any(|n| [*name, tr(name)].iter().any(|t| n.eq_ignore_ascii_case(t)));
+        if tool && matched.iter().any(same) {
             continue;
         }
         let (sub, kind, to) = if tool { (*url, tr("App"), smooth_platform::util::system(url)) } else { (tr("Windows settings"), tr("Settings"), url.to_string()) };
@@ -310,6 +362,19 @@ mod tests {
         assert!(results(&st, "  ").is_empty());
     }
     #[test]
+    fn the_time_somewhere_else() {
+        let st = state();
+        let about = |q: &str| (results(&st, q)[0].icon.clone(), results(&st, q)[0].sub.clone());
+        for (q, sub) in [("time tokyo", "Tokyo (UTC+9)"), ("도쿄 시간", "Tokyo (UTC+9)"), ("time utc+3", "UTC+3")] {
+            let (icon, about) = about(q);
+            assert!(icon == IconRef::Glyph(g::CLOCK) && about.starts_with(sub), "{q}: {about}");
+        }
+        let twice = results(&st, "2030-10-27 2:30 berlin to utc");
+        assert_eq!([0, 1].map(|i| twice[i].title.rsplit(' ').next().unwrap().to_string()), ["0:30", "1:30"]);
+        assert_eq!([0, 1].map(|i| twice[i].sub.split(" · ").next().unwrap()), ["2:30 Berlin (UTC+2)", "2:30 Berlin (UTC+1)"]);
+        assert!(twice[0].sub.ends_with("Comes twice, as the clocks go back"));
+    }
+    #[test]
     fn an_app_hidden_from_the_bar_can_be_pinned_there_again() {
         let mut st = state();
         st.cfg.bar.pins = Some(vec!["notion".into()]);
@@ -369,6 +434,11 @@ mod tests {
             ("environment var", "Advanced system settings"),
             ("restore point", "Create a restore point"),
             ("time zone", "Date and time"),
+            ("core isolation", "Core isolation"),
+            ("memory integrity", "Core isolation"),
+            ("clipboard history", "Clipboard"),
+            ("snap windows", "Multitasking"),
+            ("game mode", "Game mode"),
         ] {
             let found: Vec<_> = results(&st, q).into_iter().filter(|h| h.title == name).collect();
             assert!(found.len() == 1 && results(&st, q)[0].title == name, "{q}");
@@ -419,6 +489,29 @@ mod tests {
         // Some have it in their Start menu.
         (st.apps[0].name, st.apps[0].target) = ("Device Manager".into(), r"C:\Windows\system32\devmgmt.msc".into());
         assert!(matches!(&hits(&st)[..], [Hit { act: Act::Launch(_), .. }]));
+    }
+    #[test]
+    fn apps_of_windows_are_found_by_their_english_name() {
+        let mut st = state();
+        let app = |id: &str, name: &str, english: &str| App { id: id.into(), name: name.into(), english: english.into(), ..Default::default() };
+        st.apps = vec![
+            app("calc", "Rechner", "Calculator"),
+            app("control", "Systemsteuerung", "Control Panel"),
+            app("cmd", "Eingabeaufforderung", "Command Prompt"),
+            app("vs", "Command Prompt for VS", ""),
+            app("pictures", "Fotos", "Photos"),
+            app("other", "Photos", ""),
+        ];
+        let first = |q: &str| results(&st, q).into_iter().next().map(|h| (h.title, h.sub)).unwrap();
+        let hit = |title: &str, sub: &str| (title.to_string(), sub.to_string());
+        // The other name says why it was found.
+        assert_eq!((first("calc"), first("claculator"), first("rech")), (hit("Rechner", "Calculator"), hit("Rechner", "Calculator"), hit("Rechner", "")));
+        assert_eq!((first("command prompt"), first("photos")), (hit("Eingabeaufforderung", "Command Prompt"), hit("Photos", "")));
+        assert_eq!(first("control panel"), hit("Systemsteuerung", "Control Panel"));
+        for q in ["control panel", "contr"] {
+            assert_eq!(results(&st, q).iter().filter(|h| h.kind == "App").count(), 1, "{q}: the tool and the app are the same");
+        }
+        assert!(results(&st, "control.exe").iter().any(|h| h.title == "Control Panel"), "the app does not know its program");
     }
     #[test]
     fn what_win_x_offers_is_found_by_its_name() {
@@ -509,7 +602,7 @@ mod tests {
     #[test]
     fn what_is_selected_stays_so_when_files_arrive_late() {
         let mut st = state();
-        let win = |hwnd| smooth_platform::wins::Win { hwnd, title: "Report".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 };
+        let win = |hwnd| smooth_platform::wins::Win { hwnd, title: "Report".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0, topmost: false };
         st.wins = vec![win(1), win(2)];
         st.results = results(&st, "report");
         let file = |n: usize| smooth_platform::files::Hit { name: "report.txt".into(), path: format!(r"C:\{n}\report.txt"), folder: false };

@@ -41,12 +41,14 @@ pub static TOWNS: Turn = Turn(AtomicU64::new(0));
 pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
 pub static GITHUB: Turn = Turn(AtomicU64::new(0));
 pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
+pub static JUMPS: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
 pub enum Msg {
     /// What is pinned in the Start menu of Windows, if it tells.
     StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),
     Key(os::keys::Key),
+    EdgeWheel(i32),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     /// Recordings of the song with that key; `None` if nobody answered.
@@ -78,6 +80,8 @@ pub enum Msg {
     /// Pictures dropped on the bar that were no files, and the text that came with them.
     Brought(Vec<Copied>, Option<String>),
     Downloaded(os::downloads::Download),
+    SteamDownloads(Vec<os::steam::SteamDownload>),
+    SteamCover(String, Option<Pixels>),
     /// Can Windows read words in pictures?
     Reads(bool),
     /// The words in a picture, or what went wrong.
@@ -108,6 +112,8 @@ pub enum Msg {
     Recent(Vec<(String, String)>),
     /// The last files of the app whose menu was opened.
     Documents(u64, Vec<String>),
+    /// What the names in the menu of an app stand for.
+    JumpNames(u64, std::collections::HashMap<String, String>),
     /// The phone Phone Link is linked to, read for the Start panel.
     Phone(os::phone::Phone),
     Files(String, Vec<os::files::Hit>),
@@ -133,8 +139,14 @@ pub enum Msg {
     GlassFrame(Vec<GlassPiece>),
     /// The wallpaper may have changed.
     DesktopChanged,
-    /// Wallpaper list: `(entries, installed, running, active, recent)`.
-    Wallpapers(Vec<(String, String)>, bool, bool, Vec<String>, Vec<String>),
+    Wallpapers {
+        entries: Vec<(String, String)>,
+        request: u64,
+        installed: bool,
+        running: bool,
+        active: Vec<String>,
+        recent: Vec<String>,
+    },
     ChosenIcon(String, String),
     /// The drives that can be pulled out.
     Drives(Vec<os::drives::Drive>),
@@ -299,6 +311,13 @@ pub fn words(link: &Link, path: String) {
     let link = link.clone();
     thread("words", move || link.send(Msg::Words(os::ocr::read(&path).map(|l| read_text(&l)).map_err(|e| e.message()))));
 }
+pub fn steam_cover(link: &Link, key: String, path: String) {
+    let link = link.clone();
+    thread("steam-cover", move || {
+        let px = std::fs::read(&path).ok().and_then(|b| os::image::decode(&b, 256).ok());
+        link.send(Msg::SteamCover(key, px));
+    });
+}
 
 /// Measures the computer when asked. `None`: nobody looks any more.
 pub fn stats(link: &Link) -> Sender<Option<os::stats::Ask>> {
@@ -427,6 +446,11 @@ pub fn documents(link: &Link, id: String) {
     let (link, turn) = (link.clone(), DOCUMENTS.next());
     thread("documents", move || link.send(Msg::Documents(turn, os::jumps::recent(&id))));
 }
+/// Look up the names that programs only hint at.
+pub fn jump_names(link: &Link, turn: u64, all: Vec<String>) {
+    let link = link.clone();
+    thread("jump-names", move || link.send(Msg::JumpNames(turn, os::jumps::names(all))));
+}
 /// Without this one, and with the next in its place.
 pub fn forget_recent(link: &Link, path: String) {
     let link = link.clone();
@@ -441,7 +465,7 @@ pub fn phone(link: &Link) {
     let link = link.clone();
     thread("phone", move || link.send(Msg::Phone(os::phone::read())));
 }
-pub fn wallpapers(link: &Link, include_engine: bool) {
+pub fn wallpapers(link: &Link, include_engine: bool, request: u64) {
     let link = link.clone();
     thread("wallpapers", move || {
         if !include_engine {
@@ -449,14 +473,14 @@ pub fn wallpapers(link: &Link, include_engine: bool) {
                 let label = os::util::file_stem(&p);
                 (p, label)
             });
-            link.send(Msg::Wallpapers(list.collect(), false, false, vec![], vec![]));
+            link.send(Msg::Wallpapers { entries: list.collect(), request, installed: false, running: false, active: vec![], recent: vec![] });
             return;
         }
         let (installed, running) = os::wallpaper_engine::status();
         let active = os::wallpaper::active_all();
         let recent = os::wallpaper_engine::recent_projects();
-        let list = if running { os::wallpaper_engine::choices(120) } else { os::wallpaper::choices_named(120, 60) };
-        link.send(Msg::Wallpapers(list, installed, running, active, recent));
+        let entries = if running { os::wallpaper_engine::ranked_choices(120, &active, &recent) } else { os::wallpaper::choices_named(120, 60) };
+        link.send(Msg::Wallpapers { entries, request, installed, running, active, recent });
     });
 }
 
@@ -1149,8 +1173,8 @@ fn glass_loop(link: &Link) {
     }
 }
 
-/// `screens`: all with a bar, the main one first, as id, x, y, width, height. `blur`: whether the glass needs pictures too. `raw`: whether Liquid Glass needs full-res wallpaper pixels. `engine`: whether Wallpaper Engine is asked.
-pub fn wallpaper(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>, blur: bool, raw: bool, engine: bool) {
+/// `screens`: all with a bar, the main one first, as id, x, y, width, height. `blur`: whether the glass needs pictures too, and how to make them (`finish::picture`). `raw`: whether Liquid Glass needs full-res wallpaper pixels. `engine`: whether Wallpaper Engine is asked.
+pub fn wallpaper(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>, blur: Option<(u32, usize)>, raw: bool, engine: bool) {
     let link = link.clone();
     let turn = LOOK.fetch_add(1, SeqCst) + 1;
     thread("wallpaper", move || {
@@ -1163,9 +1187,11 @@ pub fn wallpaper(link: &Link, screens: Vec<(isize, i32, i32, i32, i32)>, blur: b
                 accent = smooth_core::color::accent(&p.rgba());
             }
             small.push((id, p));
-            if blur {
-                let mut p = os::wallpaper::pixels(&now, (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
+            if let Some((smaller, reach)) = blur {
+                let mut p = os::wallpaper::pixels(&now, (w as u32 / smaller).max(1), (h as u32 / smaller).max(1));
+                if reach > 0 {
+                    p.blur(reach);
+                }
                 blurred.push((id, p));
             }
             if raw {

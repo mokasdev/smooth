@@ -15,6 +15,7 @@ pub mod desks;
 pub mod devices;
 pub mod downloads;
 pub mod drives;
+pub mod effects;
 pub mod files;
 mod gpu;
 mod headset;
@@ -37,8 +38,10 @@ pub mod place;
 pub mod power;
 pub mod privacy;
 pub mod seam;
+mod shared;
 pub mod sqlite;
 pub mod stats;
+pub mod steam;
 pub mod taskbar;
 pub mod touchpad;
 pub mod tray;
@@ -48,7 +51,9 @@ pub mod vpn;
 pub mod wallpaper;
 pub mod wallpaper_engine;
 pub mod web;
+pub mod wheel;
 pub mod wins;
+pub mod zones;
 
 use std::sync::Arc;
 

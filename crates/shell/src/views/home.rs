@@ -1,8 +1,9 @@
 //! The pill's main panel: music, timer, things kept, the day.
-use super::bar::{greeting, music_color};
+use super::bar::{greeting, music_color, percent};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
+use smooth_core::config::HomeHeight;
 use smooth_core::date::{countdown, minutes, part, Part};
 use smooth_core::i18n::{capital, pair, tr, weekday_short};
 use smooth_core::lyrics::{self, Line};
@@ -10,15 +11,15 @@ use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
 const W: f32 = 456.0;
-const PAD: f32 = 18.0;
+pub(super) const PAD: f32 = 18.0;
 /// The list under the tabs, with three notifications in it, and with six.
 const LIST: f32 = 186.0;
 const LIST_MOST: f32 = 406.0;
 /// Shorter than this a list is of no use.
-const SHORT: f32 = 120.0;
+pub(super) const SHORT: f32 = 120.0;
 /// A row in the list of the day, and how many of them show at once.
-const EVENT: f32 = 40.0;
-const EVENTS: usize = 4;
+pub(super) const EVENT: f32 = 40.0;
+pub(super) const EVENTS: usize = 4;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -45,8 +46,17 @@ fn weeks(st: &State) -> usize {
     ((first.days() - start.days() + len) as usize).div_ceil(7)
 }
 
+fn steam_downloads_height(st: &State) -> f32 {
+    if st.steam_downloads.is_empty() {
+        return 0.0;
+    }
+    let n = st.steam_downloads.len().min(4) as f32;
+    28.0 + 26.0 + 12.0 + n * 62.0 + (n - 1.0).max(0.0) * 10.0
+}
+
 /// What there is room for.
 struct Parts {
+    steam_downloads: bool,
     media: bool,
     timer: bool,
     show_tabs: bool,
@@ -57,6 +67,9 @@ struct Parts {
 impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
         let mut y = PAD + 50.0 + 12.0;
+        if self.steam_downloads {
+            y += steam_downloads_height(st) + 10.0;
+        }
         if self.media {
             y += 116.0 + 10.0;
         }
@@ -78,10 +91,10 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
     let on = tab(st);
     let show_tabs = on != Some(Tab::Lyrics) && tabs(st).len() > 1;
-    let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, show_tabs, list: on.map(|_| SHORT), events: 1 };
+    let mut p = Parts { steam_downloads: !st.steam_downloads.is_empty(), media: h.media && st.track.is_some(), timer: h.timer, show_tabs, list: on.map(|_| SHORT), events: 1 };
     if h.calendar && st.month {
         // As for the longest month, so that nothing comes and goes from one to the next.
-        let leaving: [fn(&mut Parts); 3] = [|p| p.list = None, |p| p.timer = false, |p| p.media = false];
+        let leaving: [fn(&mut Parts); 4] = [|p| p.list = None, |p| p.timer = false, |p| p.steam_downloads = false, |p| p.media = false];
         for leave in leaving {
             if p.height(st, 6) > room {
                 leave(&mut p);
@@ -89,12 +102,20 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
         }
     }
     let weeks = weeks(st);
+    if p.height(st, weeks) > room {
+        p.steam_downloads = false;
+    }
     let more = ((room - p.height(st, weeks)) / EVENT).max(0.0) as usize;
     p.events = st.agenda(st.day).len().min(EVENTS).min(1 + more).max(1);
     let most = SHORT + room - p.height(st, weeks);
     // A longer list leaves the bar free, and a little air above the panel.
-    let roomy = needs(st).min(LIST_MOST).min(most - crate::layout::strip(st) - 16.0);
-    p.list = p.list.map(|_| most.min(LIST).max(roomy).max(SHORT));
+    let (base, cap) = match h.height {
+        HomeHeight::Compact => (SHORT, SHORT),
+        HomeHeight::Normal => (LIST, LIST_MOST),
+        HomeHeight::Tall => (LIST_MOST, LIST_MOST),
+    };
+    let roomy = needs(st).min(cap).min(most - crate::layout::strip(st) - 16.0);
+    p.list = p.list.map(|_| if on == Some(Tab::Lyrics) { most.clamp(SHORT, base.min(LIST)) } else { most.min(base).max(roomy).max(SHORT) });
     p
 }
 /// How tall the list has to be for all that waits there. The same for every tab, so that they stay where they are when
@@ -155,6 +176,10 @@ pub fn draw(ui: &mut Ui) {
     }
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    if parts.steam_downloads {
+        steam_downloads_card(ui, a.cut_top(steam_downloads_height(st)));
+        a.cut_top(10.0);
+    }
     if parts.media {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
@@ -187,48 +212,57 @@ pub fn draw(ui: &mut Ui) {
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
-        if on == Tab::Notes && rows > 0 {
-            ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Normal, Act::NotesClear);
+        if rows > 0 && matches!(on, Tab::Stash | Tab::Notes) {
+            let footer = list.cut_bottom(28.0);
             list.cut_bottom(6.0);
-        }
-        if on == Tab::Stash && rows > 0 {
-            let row = list.cut_bottom(28.0);
-            list.cut_bottom(6.0);
-            if st.stash.items.iter().any(|i| !i.pinned) {
-                if let [more, clear] = row.center(row.w.min(340.0), 28.0).columns(2, 8.0)[..] {
-                    ui.button(more, None, tr("Show everything"), Kind::Normal, Act::Open(What::Clips));
-                    ui.button(clear, None, tr("Clear everything"), Kind::Normal, Act::StashClear);
+            let clear = tr("Clear everything");
+            if on == Tab::Stash {
+                let can_clear = st.stash.items.iter().any(|i| !i.pinned);
+                let buttons = footer.columns(if can_clear { 2 } else { 1 }, 8.0);
+                ui.button(buttons[0], None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
+                if can_clear {
+                    ui.button(buttons[1], Some(g::DELETE), clear, Kind::Normal, Act::StashClear);
                 }
+            } else if st.notes_denied {
+                let buttons = footer.columns(2, 8.0);
+                let permission = ui.button(buttons[0], Some(g::BELL), tr("Open settings"), Kind::Quiet, Act::Url("ms-settings:privacy-notifications".into()));
+                permission.tip = Some(tr("Windows is not sharing notifications").into());
+                ui.button(buttons[1], Some(g::DELETE), clear, Kind::Normal, Act::NotesClear);
             } else {
-                ui.button(row.center(170.0, 28.0), None, tr("Show everything"), Kind::Normal, Act::Open(What::Clips));
+                ui.button(footer.center(206.0, footer.h), Some(g::DELETE), clear, Kind::Normal, Act::NotesClear);
             }
         }
         if on == Tab::Lyrics {
             lyrics_list(ui, list);
         } else if rows == 0 {
-            match on {
-                Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
-                Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
-                    ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
-                    let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
-                    ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
-                }
-                Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
-                Tab::Lyrics => unreachable!(),
-            }
+            nothing(ui, list, on);
         } else {
             ui.out.body = Some((list, rows as f32 * row_height(on)));
         }
     }
     if st.cfg.home.calendar {
-        calendar(ui, a, parts.events, None);
+        calendar(ui, a, parts.events, None, true);
+    }
+}
+
+/// What a list says that is empty.
+pub(super) fn nothing(ui: &mut Ui, list: Rect, t: Tab) {
+    match t {
+        Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
+        Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
+        Tab::Notes if ui.st.notes_denied => {
+            ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
+            let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
+            ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
+        }
+        Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
+        Tab::Lyrics => unreachable!(),
     }
 }
 
 /// How many weeks the calendar of the clock shows: always as many as the longest month has, so that it stays as it is while
 /// one turns its leaves.
-const WEEKS: usize = 6;
+pub(super) const WEEKS: usize = 6;
 fn month_events(st: &State, ctx: Ctx) -> (usize, f32) {
     let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
     let most = ((crate::layout::room(st, ctx) - rest) / EVENT).max(1.0) as usize;
@@ -241,7 +275,81 @@ pub fn month_size(st: &State, ctx: Ctx) -> (f32, f32) {
 /// The month on its own, for the clock.
 pub fn month(ui: &mut Ui) {
     let a = ui.p.area().inset(PAD, PAD);
-    calendar(ui, a, month_events(ui.st, ui.ctx).0, Some(WEEKS));
+    calendar(ui, a, month_events(ui.st, ui.ctx).0, Some(WEEKS), false);
+}
+
+fn steam_downloads_card(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let Some(first) = st.steam_downloads.first() else { return };
+    let all_paused = st.steam_downloads.iter().all(|d| d.paused);
+    let card_tint = st.steam_color(first);
+    if all_paused {
+        ui.p.fill(r, 18.0, c.card);
+    } else {
+        ui.p.fill_gradient(r, 18.0, &[(0.0, card_tint.alpha(if c.dark { 0.26 } else { 0.16 })), (1.0, card_tint.alpha(if c.dark { 0.07 } else { 0.05 }))], true);
+    }
+
+    let mut a = r.inset(14.0, 14.0);
+    let mut top = a.cut_top(26.0);
+    let open_label = tr("Open");
+    let ow = ui.p.measure(open_label, 11.5, 600) + 20.0;
+    let btn = top.cut_right(ow).center(ow, 26.0);
+    ui.p.fill(btn, 8.0, c.track);
+    ui.center(open_label, btn, 11.5, 600, c.text);
+    ui.spot(btn, open_label, 8.0, Act::Url("steam://open/downloads".into()));
+    top.cut_right(8.0);
+    if let Some(exe) = first.exe.as_ref() {
+        let ic = top.cut_left(22.0).center(18.0, 18.0);
+        ui.picture(&IconRef::App(exe.clone()), ic);
+        top.cut_left(7.0);
+    } else {
+        ui.p.icon(g::DOWNLOAD, top.cut_left(20.0), 14.0, if all_paused { c.dim } else { card_tint });
+        top.cut_left(5.0);
+    }
+    let heading = format!("Steam · {} ({})", tr("Downloads"), st.steam_downloads.len());
+    ui.text(&heading, top, 13.5, 600, c.text);
+    a.cut_top(12.0);
+
+    for (i, d) in st.steam_downloads.iter().take(4).enumerate() {
+        if i > 0 {
+            let sep = a.cut_top(10.0);
+            ui.p.fill(rect(sep.x + 4.0, sep.cy(), sep.w - 8.0, 1.0), 0.0, c.line);
+        }
+        let row = a.cut_top(62.0);
+        let tint = st.steam_color(d);
+        let bar_col = if d.paused { c.faint } else { tint };
+        let pct_col = if d.paused { c.dim } else { tint };
+        ui.spot(row, &d.name, 11.0, Act::Url("steam://open/downloads".into()));
+        let mut inner = row.inset(6.0, 8.0);
+        let art = inner.cut_left(88.0).center(88.0, 42.0);
+        if let Some(bmp) = st.steam_cover(d) {
+            ui.p.image(&bmp, art, 9.0, if d.paused { 0.60 } else { 1.0 });
+        } else {
+            ui.p.fill(art, 9.0, c.track);
+            if let Some(exe) = &d.exe {
+                ui.picture(&IconRef::App(exe.clone()), art.center(22.0, 22.0));
+            } else {
+                ui.p.icon(g::DOWNLOAD, art, 15.0, pct_col);
+            }
+        }
+        inner.cut_left(12.0);
+        let pct_txt = percent(d.progress);
+        let pw = ui.p.measure(&pct_txt, 12.5, 600) + 6.0;
+        let mut line1 = inner.cut_top(18.0);
+        ui.right(&pct_txt, line1.cut_right(pw), 12.5, 600, pct_col);
+        line1.cut_right(8.0);
+        ui.text(&d.name, line1, 13.5, 600, if d.paused { c.dim } else { c.text });
+        inner.cut_top(2.0);
+        let line2 = inner.cut_top(15.0);
+        ui.text(&State::steam_detail(d), line2, 11.0, 400, c.dim);
+        inner.cut_top(7.0);
+        let track = rect(inner.x, inner.y, inner.w, 3.5);
+        ui.p.fill(track, 1.75, c.track);
+        let fill_w = (track.w * d.progress.clamp(0.0, 1.0)).max(if d.progress > 0.0 { 4.0 } else { 0.0 });
+        if fill_w > 0.0 {
+            ui.p.fill(rect(track.x, track.y, fill_w, track.h), 1.75, bar_col);
+        }
+    }
 }
 
 fn player_target(st: &State, source: &str) -> Option<Act> {
@@ -456,7 +564,7 @@ fn timer(ui: &mut Ui, r: Rect) {
     ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
 }
 
-fn rows(st: &State, t: Tab) -> usize {
+pub(super) fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
@@ -464,7 +572,7 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Notes => st.note_rows().len(),
     }
 }
-fn row_height(t: Tab) -> f32 {
+pub(super) fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
@@ -557,12 +665,14 @@ pub fn ago(st: &State, utc: i64) -> String {
 }
 
 pub fn body(ui: &mut Ui) {
-    let (st, c) = (ui.st, ui.c);
-    let Some(t) = tab(st) else { return };
-    if t == Tab::Lyrics {
-        lyric_body(ui, ui.p.area());
-        return;
+    match tab(ui.st) {
+        Some(Tab::Lyrics) => lyric_body(ui, ui.p.area()),
+        Some(t) => list_body(ui, t),
+        None => {}
     }
+}
+pub(super) fn list_body(ui: &mut Ui, t: Tab) {
+    let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
     let h = row_height(t);
     match t {
@@ -651,8 +761,9 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-/// `fixed`: so many weeks of the whole month, whatever is chosen for the panel of the pill.
-fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
+/// `fixed`: so many weeks of the whole month, whatever is chosen for the panel of the pill. `turns`: a click on the name of
+/// the month opens and closes it.
+pub(super) fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>, turns: bool) {
     let (st, c) = (ui.st, ui.c);
     let (whole, weeks) = (fixed.is_some() || st.month, fixed.unwrap_or_else(|| weeks(st)));
     let today = st.today();
@@ -667,7 +778,7 @@ fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
     let title = st.month_year(st.day);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
-    if fixed.is_none() {
+    if turns {
         ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
         ui.p.icon(if st.month { g::UP } else { g::DOWN }, t.cut_right(20.0), 10.0, c.dim);
         head.cut_left(8.0);
@@ -773,7 +884,7 @@ pub fn day(ui: &mut Ui) {
         }
         if let Some(link) = link.as_ref().filter(|_| !past) {
             let w = ui.p.measure(tr("Join"), 12.5, 600) + 22.0;
-            ui.button(r.cut_right(w + 5.0).center(w, 26.0), None, tr("Join"), Kind::Normal, Act::Join(link.clone())).detail = title.clone();
+            ui.button(r.cut_right(w + 5.0).center(w, 26.0), None, tr("Join"), Kind::Normal, Act::Url(link.clone())).detail = title.clone();
             r.cut_right(6.0);
         }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
@@ -920,6 +1031,32 @@ mod tests {
             let seek = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Seek))).unwrap().r;
             assert_eq!((seek.y, seek.bottom()), (PAD + 12.0 + 40.0, PAD + 116.0 - 12.0 - 32.0));
         }
+    }
+
+    #[test]
+    fn clipboard_actions_stay_in_view_and_clear_only_unpinned_items() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(768.0), state());
+        st.tab = Tab::Stash;
+        let draw_home = |st: &State| easel.draw(st, ctx, size(st, ctx), draw);
+        let clear = |out: &Out| out.spots.iter().find(|s| matches!(s.act, Act::StashClear)).map(|s| s.r);
+        assert!(clear(&draw_home(&st)).is_none());
+        for i in 0..15 {
+            st.stash.push(StashKind::Text(i.to_string()), i, None);
+        }
+        st.stash.items[0].pinned = true;
+        let out = draw_home(&st);
+        let (list, total) = out.body.unwrap();
+        assert!(total > list.h);
+        assert!(clear(&out).unwrap().y >= list.bottom());
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Clips)) && s.r.y >= list.bottom()));
+        assert!(!out.spots.iter().any(|s| matches!(s.act, Act::NotesClear)));
+        assert!(clear(&easel.draw(&st, ctx, (list.w, total), body)).is_none());
+        st.stash.clear();
+        assert_eq!(st.stash.items.len(), 1);
+        assert!(clear(&draw_home(&st)).is_none());
+        st.tab = Tab::Todo;
+        assert!(!draw_home(&st).spots.iter().any(|s| matches!(s.act, Act::StashClear | Act::NotesClear)));
     }
 
     #[test]

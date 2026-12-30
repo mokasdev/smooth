@@ -1,5 +1,10 @@
 //! What a notification says and shows, taken from its original text (XML).
 
+/// Each app mirrored by Phone Link can have its own ID inside the same package.
+pub fn from_phone(sender: &str) -> bool {
+    sender.split_once('!').is_some_and(|(family, app)| !app.is_empty() && family.eq_ignore_ascii_case("Microsoft.YourPhone_8wekyb3d8bbwe"))
+}
+
 /// The words in it, one entry for each piece of text that is not empty. `values` are the names and words
 /// that Windows keeps beside the text, for the places where it only says `{name}`.
 pub fn lines(xml: &str, values: &[(String, String)]) -> Vec<String> {
@@ -171,6 +176,23 @@ fn is_link(s: &str) -> bool {
     named && !["file", "shell", "search", "search-ms", "ms-msdt"].iter().any(|n| scheme.eq_ignore_ascii_case(n))
 }
 
+/// The app id behind a notification, matching exact id, dotted child id, or display name regardless of letter case.
+pub fn sender<'a>(id: &'a str, name: &str, apps: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> &'a str {
+    let under = |a: &str| id.as_bytes().get(a.len()) == Some(&b'.') && id[..a.len()].eq_ignore_ascii_case(a);
+    if let Some((app, _)) = apps.clone().find(|(a, _)| a.eq_ignore_ascii_case(id)).or_else(|| apps.clone().filter(|(a, _)| under(a)).max_by_key(|(a, _)| a.len())) {
+        return app;
+    }
+    if name.is_empty() || id.contains('\\') {
+        return id;
+    }
+    let name = name.to_lowercase();
+    let mut matches = apps.filter(|(_, n)| n.to_lowercase() == name);
+    match (matches.next(), matches.next()) {
+        (Some((app, _)), None) => app,
+        _ => id,
+    }
+}
+
 /// Those of one sender together, as places in the list, which has the newest first. Whoever sent something last comes first.
 pub fn groups<K: PartialEq>(from: &[K]) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = vec![];
@@ -271,6 +293,13 @@ pub(crate) fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_phone_is_recognised_by_package_not_by_display_name() {
+        assert!(from_phone("MICROSOFT.YOURPHONE_8wekyb3d8bbwe!Chat"));
+        assert!(from_phone("Microsoft.YourPhone_8wekyb3d8bbwe!App"));
+        assert!(!from_phone("Microsoft.YourPhone_8wekyb3d8bbwe!"));
+        assert!(!from_phone("Microsoft.YourPhone_8wekyb3d8bbwe.extra!Chat"));
+    }
     #[test]
     fn comments_are_not_visible_notification_text() {
         let xml = "<toast><visual><binding template=\"ToastGeneric\"><!-- <text>not visible</text> --><text>Real message</text><!-- </visual> --><text>Second line</text></binding></visual></toast>";
@@ -427,6 +456,16 @@ mod tests {
         }
         assert_eq!(session(app, &format!("session-local_{}", "a".repeat(65))), None);
         assert_eq!(session("Other_app!App", "session-local_f2b0"), None);
+    }
+    #[test]
+    fn finds_the_sender_regardless_of_case() {
+        let apps = [(r"C:\Apps\limusic.exe", "limusic"), ("Example.App", "Example"), ("Example.App.Child", "Example Child")];
+        assert_eq!(sender("Example.App", "Other", apps.into_iter()), "Example.App");
+        assert_eq!(sender("Example.App.Sub", "Other", apps.into_iter()), "Example.App");
+        assert_eq!(sender("example.APP.Child.Sub", "Other", apps.into_iter()), "Example.App.Child");
+        assert_eq!(sender("com.limusic.native", "Limusic", apps.into_iter()), r"C:\Apps\limusic.exe");
+        assert_eq!(sender("com.limusic.native", "", apps.into_iter()), "com.limusic.native");
+        assert_eq!(sender("com.unknown.app", "Unknown", apps.into_iter()), "com.unknown.app");
     }
     #[test]
     fn leaves_the_rest_alone() {

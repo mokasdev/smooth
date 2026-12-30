@@ -10,7 +10,7 @@ use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::stats::{By, Gpu};
-use smooth_platform::wins::Win;
+use smooth_platform::wins::{Snap, Win};
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
@@ -32,7 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Weather => (400.0, WEATHER + forecast(st, max) as f32 * FORECAST),
         What::Windows(id) => {
-            let n = st.windows_on(id, ctx.monitor).len().max(1);
+            let n = (st.windows_on(id, ctx.monitor).len() + st.snaps_on(id, ctx.monitor).len()).max(1);
             let most = abreast(st, ctx);
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
             (n.min(most) as f32 * 236.0 + 20.0, (n.div_ceil(most) as f32 * 176.0 + 20.0 + keys).min(max))
@@ -182,11 +182,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_bottom(10.0);
             if engine_running {
                 let cols = foot.columns(2, 8.0);
-                if st.wall_paused {
-                    ui.button(cols[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
-                } else {
-                    ui.button(cols[0], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
-                }
+                let controls = cols[0].columns(2, 6.0);
+                ui.button(controls[0], Some(g::PLAY), tr("Play"), Kind::Normal, Act::WallEngine(WallCmd::Play));
+                ui.button(controls[1], Some(g::PAUSE), tr("Pause"), Kind::Normal, Act::WallEngine(WallCmd::Pause));
                 ui.button(cols[1], None, "Wallpaper Engine", Kind::Normal, Act::WallEngine(WallCmd::Open));
             } else if engine_installed {
                 let cols = foot.columns(2, 8.0);
@@ -219,10 +217,19 @@ fn more_apps(ui: &mut Ui) {
         let mut line = a.cut_top(86.0);
         for t in row {
             let r = line.cut_left(84.0).inset(2.0, 2.0);
-            let AppButton { name, act, menu, .. } = button(st, t);
-            ui.spot(r, &name, 14.0, act).alt = menu;
+            let AppButton { name, act, menu, key } = button(st, t);
             let icon = rect(r.cx() - 18.0, r.y + 12.0, 36.0, 36.0);
-            ui.picture(&IconRef::App(t.id.clone()), icon);
+            if st.app_drag.as_ref() == Some(&key) {
+                // It hangs on the pointer, and this is where it would go.
+                ui.p.fill(icon, 11.0, c.track);
+            } else if let Some(b) = st.app_icon(&t.id).filter(|_| t.windows.len() > 1) {
+                draw_sprite(ui.p, &c, &Drawn::Stack(b), icon);
+            } else {
+                ui.picture(&IconRef::App(t.id.clone()), icon);
+            }
+            let s = ui.spot(r, &name, 14.0, act);
+            s.alt = menu;
+            s.drag = Some(key);
             if let Some(b) = st.badge(t) {
                 b.draw(ui.p, b.place(icon));
             }
@@ -426,8 +433,8 @@ const LINE: f32 = 20.0;
 const PAIR: f32 = 32.0;
 /// The worst that is about to happen to an account.
 fn trouble(p: &Plan, now: i64) -> Option<String> {
-    let soon = p.windows.iter().filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
-    soon.min_by_key(|s| s.0).map(|(s, w)| pair(window_name(w), tr("at this pace runs out in {}").replace("{}", &span(s))))
+    let soon = p.windows.iter().map(|w| w.current(now)).filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
+    soon.min_by_key(|s| s.0).map(|(s, w)| pair(window_name(&w), tr("at this pace runs out in {}").replace("{}", &span(s))))
 }
 fn plan_height(p: &Plan, now: i64) -> f32 {
     let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8 + p.balance.is_some() as u8;
@@ -737,16 +744,61 @@ fn app_windows(ui: &mut Ui, id: &str) {
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
     let most = abreast(st, ui.ctx);
-    let rows = list.len().div_ceil(most).max(1);
+    let snaps = st.snaps_on(id, ui.ctx.monitor);
+    let rows = (list.len() + snaps.len()).div_ceil(most).max(1);
     let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let place = |n: usize| rect(13.0 + (n % most) as f32 * 236.0, 13.0 + (n / most) as f32 * step, PREVIEW.0, step - 6.0);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % most) as f32 * 236.0, 13.0 + (n / most) as f32 * step, PREVIEW.0, step - 6.0);
+        let r = place(n);
         let on = w.hwnd == st.active;
         if on {
             ui.chosen(r, 15.0, 0.18);
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player);
+    }
+    for (n, (s, own)) in snaps.into_iter().enumerate() {
+        snapped(ui, s, own, place(list.len() + n));
+    }
+}
+/// Snapped windows the way they share their screen. Each part leads to its window, the rest of the card to `own`.
+fn snapped(ui: &mut Ui, s: &Snap, own: isize, r: Rect) {
+    let st = ui.st;
+    let window = |h: isize| st.wins.iter().find(|w| w.hwnd == h);
+    let titles: Vec<&str> = s.windows.iter().filter_map(|(h, _)| window(*h)).map(|w| w.title.as_str()).collect();
+    ui.spot(r, &titles.join(" + "), 15.0, Act::Snapped(own));
+    // Icons first: they are still there when the names do not fit.
+    let mut apps: Vec<&String> = vec![];
+    for id in s.windows.iter().filter_map(|(h, _)| st.owner.get(h)) {
+        if !apps.contains(&id) {
+            apps.push(id);
+        }
+    }
+    let mut head = rect(r.x + 10.0, r.y + 4.0, r.w - 14.0, 28.0);
+    for id in &apps {
+        ui.picture(&IconRef::App((*id).clone()), head.cut_left(16.0).center(16.0, 16.0));
+        head.cut_left(5.0);
+    }
+    ui.text(&apps.iter().map(|id| st.app_name(id)).collect::<Vec<_>>().join(" + "), head, 12.0, 400, ui.c.text);
+    let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
+    if shot.h <= 0.0 {
+        return;
+    }
+    ui.plate(shot, 9.0, ui.c.card);
+    let k = (shot.w / s.work.w).min(shot.h / s.work.h);
+    let all = shot.center(s.work.w * k, s.work.h * k);
+    for (h, at) in &s.windows {
+        let at = rect(all.x + (at.x - s.work.x) * k, all.y + (at.y - s.work.y) * k, at.w * k, at.h * k).inset(1.5, 1.5);
+        // Left stays left on a screen, whichever way one reads.
+        let at = ui.fixed(at, all);
+        let Some(w) = window(*h) else { continue };
+        ui.spot(at, &w.title, 6.0, Act::Snapped(*h)).tip = Some(w.title.clone());
+        if let Some(id) = st.owner.get(h).filter(|_| w.minimized) {
+            ui.p.fill(at, 6.0, ui.c.text.alpha(0.06));
+            let side = (at.w.min(at.h) - 8.0).clamp(0.0, 32.0);
+            ui.picture(&IconRef::App(id.clone()), at.center(side, side));
+        }
+        ui.out.thumbs.push((*h, at));
     }
 }
 /// The name of a window and what it looks like now. `closes`: with a button for that.
@@ -755,6 +807,10 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     let x = h.cut_right(26.0);
     if closes {
         ui.icon_button(x.center(24.0, 24.0), g::CLOSE, &format!("{} {}", tr("Close"), w.title), Act::CloseWindow(w.hwnd)).tip = None;
+        if !w.minimized {
+            let m = h.cut_right(26.0);
+            ui.icon_button(m.center(24.0, 24.0), g::MINUS, &format!("{} {}", tr("Minimize"), w.title), Act::MinimizeWindow(w.hwnd)).tip = None;
+        }
     }
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
@@ -900,11 +956,36 @@ mod tests {
     fn example() -> State {
         let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.owner.insert(1, "Player".into());
-        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
+        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1, topmost: false });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
         st
+    }
+
+    #[test]
+    fn snapped_windows_have_a_card_together_where_each_leads_to_itself() {
+        use smooth_platform::wins::Snap;
+        let easel = Easel::new();
+        let mut st = example();
+        st.owner.insert(2, "Notes".into());
+        st.wins.push(Win { hwnd: 2, title: "Notes".into(), ..st.wins[0].clone() });
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let what = What::Windows("Player".into());
+        let alone = size(&st, ctx, &what).0;
+        let (left, right) = (rect(0.0, 0.0, 960.0, 1040.0), rect(960.0, 0.0, 960.0, 1040.0));
+        st.snaps = vec![Snap { work: rect(0.0, 0.0, 1920.0, 1040.0), windows: vec![(2, right), (1, left)] }];
+        let s = size(&st, ctx, &what);
+        assert_eq!(s.0, alone + 236.0);
+        for rtl in [false, true] {
+            st.rtl = rtl;
+            let out = easel.draw(&st, ctx, s, |ui| draw(ui, &what));
+            assert_eq!(out.spots.iter().filter_map(|s| if let Act::Snapped(h) = s.act { Some(h) } else { None }).collect::<Vec<_>>(), [1, 2, 1]);
+            let at = |h| out.thumbs.iter().rev().find(|t| t.0 == h).unwrap().1;
+            assert!(at(1).right() <= at(2).x, "left stays left");
+        }
+        st.wins.pop();
+        assert_eq!(size(&st, ctx, &what).0, alone, "one of them is gone");
     }
 
     #[test]

@@ -16,6 +16,11 @@ pub fn strip(st: &State) -> f32 {
     st.cfg.bar.distance + bar::PILL_H + 4.0
 }
 
+/// The corner that shows the desktop, where the bar ends as one reads.
+pub fn desktop_corner(st: &State, ctx: Ctx) -> Rect {
+    let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
+    edge.place(screen, smooth_core::layout::corner(edge.turn(screen).0, mirrored(st), st.cfg.bar.distance, strip(st)))
+}
 /// Are there apps the bar of a screen has no room for?
 pub fn more_apps(st: &State, sh: &Shared, mut ctx: Ctx) -> bool {
     islands(st, sh, &mut ctx, None);
@@ -54,13 +59,14 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         items.retain(|i| i.kind != Island::Pill);
     }
     // The apps take what the others leave.
-    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * bar::SLOT;
+    let slot = bar::slot(st);
+    let always = if bar.recycle_bin { 2.0 } else { 1.0 } * slot;
     let owner = grown.map(|(i, _)| i);
     let (n, titles) = (st.tasks_on(ctx.monitor).len(), bar::titles(st, *ctx).1);
     loop {
         let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
         let (least, room) = (10.0 + always, width - margin * 2.0 - others - titles);
-        ctx.apps = fit_apps(n, bar::SLOT, least, room);
+        ctx.apps = fit_apps(n, slot, least, room);
         if ctx.apps >= n.min(4) && room >= least {
             break;
         }
@@ -231,13 +237,23 @@ pub fn follow_island(edge: Edge, at: (f32, f32), was: Rect, is: Rect) -> (f32, f
     let ((x, y), (was, is), (len, _)) = (edge.turn(at), (edge.turn((was.x, was.y)).0, edge.turn((is.x, is.y)).0), edge.turn((is.w, is.h)));
     edge.turn((is + (x - was).clamp(0.0, len), y))
 }
-/// A corner of the screen, clear of the bar.
-pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
+/// A corner of the screen, as far from the edges as the bar is, and clear of the bar while that is out. `pill`: where the pill
+/// is when it came out without the others.
+pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32), out: bool, pill: Option<Rect>) -> Rect {
     let left = matches!(c, Corner::TopLeft | Corner::BottomLeft);
     let top = matches!(c, Corner::TopLeft | Corner::TopRight);
-    let far = |edge: Edge| if st.cfg.bar.edge == edge { strip(st) + MARGIN } else { MARGIN };
-    let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
-    rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
+    let place = |clear: bool| {
+        let far = |edge: Edge| if clear && st.cfg.bar.edge == edge { strip(st) + MARGIN } else { st.cfg.bar.distance };
+        let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
+        rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
+    };
+    let at = place(out);
+    let meets = |p: Rect| p.x < at.right() && at.x < p.right() && p.y < at.bottom() && at.y < p.bottom();
+    if pill.is_some_and(meets) {
+        place(true)
+    } else {
+        at
+    }
 }
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
@@ -340,11 +356,32 @@ mod tests {
     #[test]
     fn a_card_in_a_corner_is_clear_of_the_bar() {
         let (ctx, mut st) = screen(1920.0, 1080.0);
-        for edge in Edge::ALL.iter().copied() {
-            st.cfg.bar.edge = edge;
+        for (edge, distance) in Edge::ALL.iter().flat_map(|e| [(*e, 0.0), (*e, 16.0), (*e, 24.0)]) {
+            (st.cfg.bar.edge, st.cfg.bar.distance) = (edge, distance);
             for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
-                let r = corner(&st, ctx, c, (360.0, 90.0));
-                assert!(on_screen(ctx, r) && edge.seat((ctx.w, ctx.h), r).off >= strip(&st) + MARGIN, "{edge:?} {c:?} {r:?}");
+                let r = corner(&st, ctx, c, (360.0, 90.0), true, None);
+                let inside = r.x >= distance && r.right() <= ctx.w - distance && r.y >= distance && r.bottom() <= ctx.h - distance;
+                assert!(inside && edge.seat((ctx.w, ctx.h), r).off >= strip(&st) + MARGIN, "{edge:?} {distance} {c:?} {r:?}");
+            }
+        }
+    }
+    #[test]
+    fn a_card_uses_the_place_of_a_bar_that_is_away() {
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        let size = (360.0, 90.0);
+        for (edge, distance) in Edge::ALL.iter().flat_map(|e| [(*e, 0.0), (*e, 16.0), (*e, 24.0)]) {
+            (st.cfg.bar.edge, st.cfg.bar.distance) = (edge, distance);
+            for c in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
+                let away = corner(&st, ctx, c, size, false, None);
+                let x = if matches!(c, Corner::TopLeft | Corner::BottomLeft) { distance } else { ctx.w - size.0 - distance };
+                let y = if matches!(c, Corner::TopLeft | Corner::TopRight) { distance } else { ctx.h - size.1 - distance };
+                assert_eq!(away, rect(x, y, size.0, size.1), "{edge:?} {c:?}");
+                // A pill that came out alone only matters where it is in the way.
+                let pill = |at| edge.place((ctx.w, ctx.h), Seat { at, len: 100.0, off: st.cfg.bar.distance, deep: bar::PILL_H });
+                let middle = pill((edge.turn((ctx.w, ctx.h)).0 - 100.0) / 2.0);
+                assert_eq!(corner(&st, ctx, c, size, false, Some(middle)), away, "{edge:?} {c:?}");
+                let there = pill(edge.turn(away.center_point()).0 - 50.0);
+                assert!(apart(corner(&st, ctx, c, size, false, Some(there)), there), "{edge:?} {distance} {c:?}");
             }
         }
     }
@@ -396,6 +433,40 @@ mod tests {
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
     }
 
+    #[test]
+    fn pinned_tray_icons_join_the_clock_and_find_back() {
+        let sh = shared();
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        for key in ["one", "two"] {
+            let mut icon = smooth_platform::tray::Icon::default();
+            icon.pin_key = key.into();
+            icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+            st.tray.push(icon);
+            st.cfg.bar.toggle_tray_pin(key);
+        }
+        st.cfg.bar.put(Island::Tray, Some(Zone::Left));
+        let all = |st: &State| islands(st, &sh, &mut ctx.clone(), None);
+        for edge in [Edge::Bottom, Edge::Left] {
+            st.cfg.bar.edge = edge;
+            st.cfg.status.tray = false;
+            let long = |st: &State, i| edge.turn(bar::size(st, &sh, ctx, i)).0;
+            let (alone, tray, clock) = (all(&st), long(&st, Island::Tray), long(&st, Island::Status));
+            assert_eq!(st.tray_island(ctx.monitor), Island::Tray);
+            st.cfg.status.tray = true;
+            assert_eq!((long(&st, Island::Status), st.tray_island(ctx.monitor)), (clock + tray, Island::Status), "{edge:?}");
+            assert!(!all(&st).iter().any(|p| p.0 == Island::Tray));
+            assert!(!no_room(&st, &sh, ctx).contains(&Island::Tray));
+            // Where one of the two is left out, the icons are not with the clock.
+            st.cfg.bar.on_screen("", |s| s.without = vec![Island::Tray]);
+            assert_eq!(long(&st, Island::Status), clock);
+            st.cfg.bar.on_screen("", |s| s.without = vec![Island::Status]);
+            assert_eq!(long(&st, Island::Tray), tray);
+            st.cfg.bar.on_screen("", |s| s.without.clear());
+            st.cfg.status.tray = false;
+            assert_eq!(all(&st), alone);
+        }
+        assert_eq!((st.cfg.bar.tray_pins.as_slice(), st.cfg.bar.zone(Island::Tray)), (["one".to_string(), "two".into()].as_slice(), Some(Zone::Left)));
+    }
     #[test]
     fn neighbours_make_room_for_an_open_panel() {
         let sh = shared();
@@ -653,6 +724,8 @@ mod tests {
                     spread(&mut st);
                     st.cfg.bar.put(Island::Pill, Some(place));
                     st.cfg.bar.edge = edge;
+                    // Whatever little it says at rest.
+                    st.cfg.pill.at_rest = AtRest::Dot;
                     let rest = islands(&st, &sh, &mut ctx, None);
                     st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
                     let told = islands(&st, &sh, &mut ctx, None);
@@ -683,6 +756,49 @@ mod tests {
             assert_eq!(told[..rest.len()], rest[..]);
             let pill = told.last().unwrap();
             assert!(pill.0 == Island::Pill && on_screen(ctx, pill.1) && rest.iter().all(|o| apart(o.1, pill.1)), "{told:?}");
+        }
+    }
+    #[test]
+    fn an_island_of_another_size_only_changes_along_the_bar() {
+        use smooth_core::config::{ItemSize, Meters};
+        let sh = shared();
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        let ctx = Ctx { apps: 3, ..ctx };
+        st.tasks = ["a", "b", "c", "d"].map(|id| smooth_core::tasks::Task { id: id.into(), pinned: true, ..Default::default() }).into();
+        for edge in [Edge::Bottom, Edge::Left] {
+            st.cfg.bar.edge = edge;
+            for meters in Meters::ALL {
+                st.cfg.bar.meters = *meters;
+                for &i in Island::ALL.iter().filter(|i| **i != Island::Tray) {
+                    let [compact, normal, wide] = [ItemSize::Compact, ItemSize::Normal, ItemSize::Wide].map(|s| {
+                        st.cfg.bar.set_size(i, s);
+                        edge.turn(bar::size(&st, &sh, ctx, i))
+                    });
+                    st.cfg.bar.set_size(i, ItemSize::Normal);
+                    assert!(compact.1 == normal.1 && normal.1 == wide.1, "{edge:?} {i:?}");
+                    let least = edge.upright() && i == Island::Pill;
+                    assert!((compact.0 < normal.0 || least) && normal.0 < wide.0, "{edge:?} {i:?} {meters:?}: {compact:?} {normal:?} {wide:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn narrow_apps_leave_room_for_more_of_them() {
+        use smooth_core::config::ItemSize;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(900.0, 600.0);
+        st.tasks = (0..40).map(|i| smooth_core::tasks::Task { id: i.to_string(), ..Default::default() }).collect();
+        // With others there, those would go first.
+        st.cfg.bar.order = vec![Island::Status, Island::Pill, Island::Apps];
+        for edge in [Edge::Bottom, Edge::Left] {
+            st.cfg.bar.edge = edge;
+            let [compact, normal, wide] = [ItemSize::Compact, ItemSize::Normal, ItemSize::Wide].map(|s| {
+                st.cfg.bar.set_size(Island::Apps, s);
+                let all = islands(&st, &sh, &mut ctx, None);
+                assert!(all.iter().all(|(_, r)| on_screen(ctx, *r)), "{edge:?} {s:?} {all:?}");
+                ctx.apps
+            });
+            assert!(compact > normal && normal >= wide, "{edge:?} {compact} {normal} {wide}");
         }
     }
     #[test]

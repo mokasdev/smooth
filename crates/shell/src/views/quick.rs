@@ -66,8 +66,56 @@ fn tray_rows(ui: &mut Ui, a: &mut Rect, icons: &[usize], cols: usize) {
     for row in icons.chunks(cols) {
         for (i, r) in row.iter().zip(a.cut_top(42.0).columns(cols, 0.0)) {
             tray_icon(ui, *i, r.center(38.0, 38.0));
+            if ui.st.cfg.bar.tray_pin_button {
+                tray_pin(ui, *i, r.center(38.0, 38.0));
+            }
         }
     }
+}
+/// The button in the corner of a tray icon that pins it to the bar or takes it off. The icon has the rest of its place.
+fn tray_pin(ui: &mut Ui, i: usize, q: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let key = st.tray[i].pin_key.clone();
+    let on = st.cfg.bar.tray_pins.contains(&key);
+    let r = rect(q.right() - 13.0, q.y - 2.0, 15.0, 15.0);
+    ui.p.circle(r.cx(), r.cy(), r.w / 2.0, if on { c.accent } else { c.track });
+    ui.p.icon(g::PIN, r, 8.0, if on { c.on_accent } else { c.dim });
+    let label = if on { tr("Unpin from the bar") } else { tr("Pin to the bar") };
+    let s = ui.spot(r, &pair(tray_label(st, i), label), r.w / 2.0, toggle_pin(key));
+    s.role = Role::Toggle(on);
+    s.alt = Act::TrayMenu(i);
+    s.tip = Some(label.into());
+}
+#[test]
+fn a_tray_icon_and_its_pin_button_stay_apart() {
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+    let mut st = State::new(Default::default(), look);
+    let easel = crate::ui::tests::Easel::new();
+    let ctx = crate::ui::tests::screen(1080.0);
+    for key in ["one", "two"] {
+        let mut icon = smooth_platform::tray::Icon::default();
+        icon.pin_key = key.into();
+        icon.image = Some(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+        st.tray.push(icon);
+    }
+    let acts = |st: &State| -> Vec<Spot> {
+        let out = easel.draw(st, ctx, (384.0, 80.0), |ui| tray_rows(ui, &mut ui.p.area(), &[0, 1], 8));
+        out.spots
+    };
+    assert!(acts(&st).iter().all(|s| matches!(s.act, Act::Tray(_))));
+    st.cfg.bar.tray_pin_button = true;
+    let all = acts(&st);
+    assert_eq!(all.len(), 4);
+    for (n, s) in all.chunks(2).enumerate() {
+        assert!(matches!((&s[0].act, &s[0].alt, &s[1].alt), (Act::Tray(a), Act::TrayMenu(b), Act::TrayMenu(c)) if [*a, *b, *c] == [n; 3]));
+        assert!(s[0].drag.is_some() && s[1].drag.is_none() && s[1].role == Role::Toggle(false));
+        // The picture itself is not covered by more than a corner, and the button not by the icon next to it.
+        assert!(!s[1].r.contains(s[0].r.cx(), s[0].r.cy()) && s[1].r.w * s[1].r.h < s[0].r.w * s[0].r.h / 4.0);
+        let Act::Set(pin) = &s[1].act else { panic!("no pin") };
+        pin(&mut st.cfg);
+    }
+    assert_eq!(st.cfg.bar.tray_pins, ["one", "two"]);
+    assert!(acts(&st).iter().filter(|s| s.role == Role::Toggle(true)).count() == 2);
 }
 /// How many of `n` stand next to each other behind the arrow: one row, or a block that is wider than high with as few gaps as can be.
 fn across(n: usize) -> usize {
@@ -160,6 +208,7 @@ pub fn tile(t: Tile) -> (char, &'static str) {
         Tile::Cast => (g::CAST, tr("Cast")),
         Tile::Project => (g::SCREEN, tr("Project")),
         Tile::Accessibility => (g::ACCESS, tr("Accessibility")),
+        Tile::Keyboard => (g::KEYBOARD, tr("Keyboard")),
     }
 }
 /// Where a right click leads: to the page Windows has for it, or else to the list of tiles.
@@ -442,6 +491,7 @@ fn small_tile(ui: &mut Ui, r: Rect, t: Tile) {
         Tile::Cast => (None, Act::Url("ms-settings-connectabledevices:devicediscovery".into())),
         Tile::Project => (None, Act::Url(smooth_platform::util::system("DisplaySwitch.exe"))),
         Tile::Accessibility => (None, page(t)),
+        Tile::Keyboard => (None, Act::OnScreenKeyboard),
         _ => return,
     };
     small(ui, r, t, glyph, name, on, act);
@@ -615,7 +665,11 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     let on = st.net.wifi.unwrap_or(false);
     head(ui, &mut a, "Wi-Fi", st.net.wifi.map(|on| (on, Act::Wifi(!on))));
     let mut foot = a.cut_bottom(36.0);
-    if on {
+    if st.net.blocked {
+        let new = foot.cut_left(152.0);
+        foot.cut_left(8.0);
+        ui.button(new, None, tr("Windows networks"), Kind::Normal, Act::Url("ms-availablenetworks:".into()));
+    } else if on {
         let refresh = foot.cut_left(132.0);
         foot.cut_left(8.0);
         if st.net.scanning {
@@ -628,12 +682,18 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     a.cut_bottom(10.0);
     if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
-    } else if st.net.blocked {
-        ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
-        ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
     } else if st.net.networks.is_empty() {
-        ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
+        if st.net.blocked {
+            ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
+            ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
+        } else {
+            ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
+        }
     } else {
+        if st.net.blocked {
+            ui.text(tr("Saved networks"), a.cut_top(20.0), 11.5, 600, ui.c.dim);
+            a.cut_top(6.0);
+        }
         let ask = st.wifi_ask.as_deref().is_some_and(|ssid| st.net.networks.iter().any(|w| w.ssid == ssid));
         let more = ask as usize + st.net.networks.iter().filter(|w| opened(st, w)).count();
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + more as f32 * 46.0));

@@ -60,6 +60,14 @@ choice!(
     SwitcherAt { Middle, Bar }
 );
 choice!(
+    /// How a window gets into its icon, and out of it again.
+    Minimize { Genie, Lamp, Shrink, Cascade, Fall }
+);
+choice!(
+    /// How a window gets to the size of the screen, and back.
+    Maximize { Zoom, Jelly, Unfold, Swing }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -118,6 +126,19 @@ choice!(
     Meters { Full, Compact, Number }
 );
 choice!(
+    /// How much room an island takes along the bar. `Compact` leaves out what can be done without.
+    ItemSize { Normal, Compact, Wide }
+);
+impl ItemSize {
+    pub fn pick<T>(self, compact: T, normal: T, wide: T) -> T {
+        match self {
+            ItemSize::Compact => compact,
+            ItemSize::Normal => normal,
+            ItemSize::Wide => wide,
+        }
+    }
+}
+choice!(
     /// What the pill shows while nothing is going on. `Weather` is the date until there is a forecast. `Nothing`: the pill is not on
     /// the bar until there is something to say.
     AtRest { Greeting, Date, Weather, Words, Dot, Nothing }
@@ -126,10 +147,8 @@ choice!(
     /// How the virtual desktops look on their island.
     Desks { Dots, Numbers }
 );
-choice!(
-    /// What the wheel does over the bar: change the volume, over the pill and the status, or go to another virtual desktop.
-    Scrolling { Volume, Desktops }
-);
+choice!(Scrolling { Volume, Desktops });
+choice!(VolumeWheel { PillAndStatus, AllIslands, WholeEdge });
 choice!(
     /// When the status island names the language of the keyboard. `Auto`: when there is something to choose from.
     Shows { Auto, Always, Never }
@@ -137,6 +156,10 @@ choice!(
 choice!(
     /// What the status island shows, unless it is hidden. The microphone and the camera only while they are in use.
     Symbol { Clock, Weather, Network, Sound, Battery, Microphone, Camera }
+);
+choice!(
+    /// The parts of the status island, in the order they have until somebody changes it.
+    Part { Tray, Weather, Keyboard, Devices, Microphone, Camera, Network, Sound, Battery, Date, Clock }
 );
 choice!(
     /// When the battery has its percentage next to it.
@@ -147,8 +170,8 @@ choice!(
     DateShows { Day, Windows, Full, Off }
 );
 choice!(
-    /// Surface rendering style: classic frosted blur, or hardware-accelerated Liquid Glass.
-    Material { Blur, Glass }
+    /// Surface rendering style: classic frosted blur, hardware-accelerated Liquid Glass, a clear pane or ground glass.
+    Material { Blur, Glass, Crystal, Frosted }
 );
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(
@@ -166,6 +189,10 @@ choice!(
     Saving { Windows, Always, Never }
 );
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
+choice!(
+    /// How tall the home panel list may grow.
+    HomeHeight { Normal, Compact, Tall }
+);
 choice!(Clock { Auto, H24, H12 });
 choice!(
     /// The day a week begins with. `Auto`: the one Windows has for the region.
@@ -173,7 +200,7 @@ choice!(
 );
 choice!(
     /// The calendars a day can be shown in. `Off` is only for the second one.
-    Calendar { Off, Gregorian, Persian, Islamic, Hebrew, Chinese, Vietnamese, Korean }
+    Calendar { Off, Gregorian, Persian, Islamic, Hebrew, Chinese, Vietnamese, Korean, Bengali }
 );
 impl Calendar {
     /// Those whose months can be the ones on show.
@@ -298,6 +325,7 @@ pub enum Tile {
     Cast,
     Project,
     Accessibility,
+    Keyboard,
 }
 
 impl Tile {
@@ -321,6 +349,7 @@ impl Tile {
         Tile::Cast,
         Tile::Project,
         Tile::Accessibility,
+        Tile::Keyboard,
     ];
     /// The wide ones come first, and also say how things stand.
     pub fn wide(self) -> bool {
@@ -470,7 +499,9 @@ pub struct Look {
     pub theme: Theme,
     pub material: Material,
     pub glass: Glass,
-    /// 0.3 (clear) – 0.95 (nearly solid).
+    /// How blurred what is behind the glass is, in per cent; 50 is what Windows does, 0 is none. Liquid Glass has `glass_frost`.
+    pub blur: f32,
+    /// `TINT_MIN` (clear) – `TINT_MAX` (nearly solid).
     pub tint: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
@@ -493,6 +524,8 @@ pub struct Look {
     pub glass_splay: f32,
     /// Liquid Glass border hairline opacity (0 – 100; zero removes it).
     pub glass_border: f32,
+    /// A light on the glass follows the pointer.
+    pub sheen: bool,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
@@ -500,10 +533,23 @@ pub struct Look {
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
+    /// Another page or list comes from the side it is on.
+    pub slide: bool,
+    /// Move windows ourselves, with the two below, in place of what Windows does.
+    pub window_effects: bool,
+    pub minimize: Minimize,
+    pub maximize: Maximize,
     /// Titles and the bars of the music rest on the screens where nobody works.
     pub rest_elsewhere: bool,
     pub saving: Saving,
     pub album_colour: bool,
+    /// Gently shifts the accent colour over time without touching the wallpaper setting.
+    pub auto_accent: bool,
+}
+
+impl Look {
+    pub const TINT_MIN: f32 = 0.05;
+    pub const TINT_MAX: f32 = 0.95;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -514,6 +560,8 @@ pub struct Bar {
     pub order: Vec<Island>,
     pub left: Vec<Island>,
     pub right: Vec<Island>,
+    /// Only what is not normal. An island that is switched off keeps its size.
+    pub sizes: BTreeMap<Island, ItemSize>,
     /// The middle arrangement that was set aside when another ready-made layout was chosen. Choosing Middle again
     /// brings it back, unless the layout was changed in the meantime.
     #[doc(hidden)]
@@ -541,6 +589,8 @@ pub struct Bar {
     /// How far the bar is from the edge of the screen, in units of the interface.
     pub distance: f32,
     pub backing: Backing,
+    /// The islands have no glass of their own. Panels keep theirs, or nobody could read them.
+    pub clear: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
     pub magnify: bool,
@@ -565,12 +615,18 @@ pub struct Bar {
     pub labels: bool,
     /// The menu of an app has what the app offers there: recent folders, things to do.
     pub jumps: bool,
+    /// And their own pictures in front of it.
+    pub jump_icons: bool,
     /// The numbers and small pictures programs put on their icons, such as unread messages.
     pub badges: bool,
     pub previews: Previews,
+    /// Windows snapped side by side have a preview together, too.
+    pub snaps: bool,
     /// Show a window whole while pointing at its preview.
     pub peek: bool,
     pub meters: Meters,
+    /// Only show the memory meter while usage stays above the alert threshold.
+    pub memory_alert: bool,
     pub disk: DiskShows,
     /// Which drive the disk island is about, by its letter. Empty is the first one, `all` all of them together.
     pub drive: String,
@@ -580,6 +636,7 @@ pub struct Bar {
     pub bits: bool,
     pub desktops: Desks,
     pub scrolling: Scrolling,
+    pub volume_wheel: VolumeWheel,
     pub gpu: GpuShows,
     /// The name of the graphics card to measure. Empty is the busiest one.
     pub card: String,
@@ -605,6 +662,10 @@ pub struct Bar {
     pub tray_hidden: Vec<String>,
     /// An arrow next to the pinned ones opens the others, instead of the quick settings.
     pub tray_arrow: bool,
+    /// Those that open like that, or in the quick settings, have a button to pin them.
+    pub tray_pin_button: bool,
+    /// Without its button on the bar, the corner beside the bar shows the desktop.
+    pub desktop_corner: bool,
 }
 
 #[doc(hidden)]
@@ -694,9 +755,23 @@ impl Bar {
     pub fn islands(&self) -> impl Iterator<Item = Island> + '_ {
         Self::ZONES.into_iter().flat_map(|z| self.row(z).iter().copied())
     }
+    pub fn size(&self, i: Island) -> ItemSize {
+        self.sizes.get(&i).copied().unwrap_or_default()
+    }
+    pub fn set_size(&mut self, i: Island, to: ItemSize) {
+        if to == ItemSize::Normal {
+            self.sizes.remove(&i);
+        } else {
+            self.sizes.insert(i, to);
+        }
+    }
     /// Which row an island is in, if it is on the bar at all.
     pub fn zone(&self, i: Island) -> Option<Zone> {
         Self::ZONES.into_iter().find(|z| self.row(*z).contains(&i))
+    }
+    /// Whether the corner shows the desktop. The button for it takes its place.
+    pub fn has_corner(&self) -> bool {
+        self.desktop_corner && self.zone(Island::ShowDesktop).is_none()
     }
     /// Show an island in that row, or take it off the bar. A new one joins on the side of the middle, so that
     /// whatever is in the corner stays there. Only the button for the desktop belongs into the corner itself.
@@ -783,6 +858,7 @@ impl Bar {
     /// The islands of the beginning in their places. What was pinned to the bar stays pinned.
     pub fn reset_layout(&mut self) {
         self.saved_middle = None;
+        self.desktop_corner = false;
         let new = Bar::default();
         (self.left, self.order, self.right) = (new.left, new.order, new.right);
         self.place_tray();
@@ -945,6 +1021,11 @@ pub struct Status {
     /// A click on the clock opens the calendar, and not all that the pill has.
     pub calendar: bool,
     pub hidden: Vec<Symbol>,
+    /// The parts of it from left to right, also those that are hidden. Always all of them.
+    #[serde(deserialize_with = "known")]
+    pub order: Vec<Part>,
+    /// The pinned tray icons are one of them. On a screen without this island they are where they are otherwise.
+    pub tray: bool,
     pub battery_percent: Percentage,
     /// A ring for the battery of each wireless device.
     pub devices: bool,
@@ -966,6 +1047,23 @@ impl Status {
         self.hidden.retain(|x| *x != s);
         if !on {
             self.hidden.push(s);
+        }
+    }
+    /// Let a part change places with the one before or after it among those that somebody can see.
+    pub fn step(&mut self, p: Part, back: bool, seen: &[Part]) {
+        let row: Vec<usize> = (0..self.order.len()).filter(|i| seen.contains(&self.order[*i])).collect();
+        let Some(n) = row.iter().position(|i| self.order[*i] == p) else { return };
+        if let Some(to) = if back { n.checked_sub(1) } else { Some(n + 1) }.and_then(|m| row.get(m)) {
+            self.order.swap(row[n], *to);
+        }
+    }
+    fn repair(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.order.retain(|p| seen.insert(*p as u8));
+        // One that is missing goes behind the one it usually follows.
+        for (i, p) in Part::ALL.iter().enumerate().filter(|(_, p)| !seen.contains(&(**p as u8))) {
+            let at = i.checked_sub(1).and_then(|i| self.order.iter().position(|o| *o == Part::ALL[i])).map_or(0, |n| n + 1);
+            self.order.insert(at, *p);
         }
     }
     /// Is the language of the keyboard worth a place, with these layouts to choose from? One that writes in two ways is
@@ -1043,7 +1141,9 @@ impl QuickCfg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Home {
+    pub height: HomeHeight,
     pub media: bool,
+    pub steam_downloads: bool,
     /// The pill shows a new song for a moment, whatever else it has to say.
     pub new_songs: bool,
     pub timer: bool,
@@ -1051,6 +1151,8 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// The calendar of the clock has the notifications and the to-dos with it, and shows a week until the month is opened.
+    pub clock_lists: bool,
     pub focus_minutes: i64,
     /// The break that starts by itself afterwards; 0 for none.
     pub break_minutes: i64,
@@ -1228,7 +1330,9 @@ impl Default for Look {
             theme: Theme::Auto,
             material: Material::Blur,
             glass: Glass::Live,
+            blur: 50.0,
             tint: 0.62,
+            sheen: false,
             shadows: 100.0,
             corners: 100.0,
             border: Border::Normal,
@@ -1247,8 +1351,13 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             saving: Saving::Windows,
             marquee: true,
+            slide: false,
+            window_effects: false,
+            minimize: Minimize::Genie,
+            maximize: Maximize::Zoom,
             rest_elsewhere: false,
             album_colour: true,
+            auto_accent: false,
         }
     }
 }
@@ -1260,6 +1369,7 @@ impl Default for Bar {
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             left: vec![],
             right: vec![],
+            sizes: BTreeMap::new(),
             saved_middle: None,
             locked: false,
             all_screens: true,
@@ -1274,6 +1384,7 @@ impl Default for Bar {
             reserve_space: true,
             distance: 8.0,
             backing: Backing::Off,
+            clear: false,
             icon_size: 26.0,
             magnify: true,
             growth: 1.4,
@@ -1289,16 +1400,20 @@ impl Default for Bar {
             titles: false,
             labels: true,
             jumps: true,
+            jump_icons: false,
             badges: true,
             previews: Previews::Always,
+            snaps: false,
             peek: false,
             meters: Meters::Full,
+            memory_alert: false,
             disk: DiskShows::Free,
             drive: String::new(),
             adapter: String::new(),
             bits: false,
             desktops: Desks::Dots,
             scrolling: Scrolling::Volume,
+            volume_wheel: VolumeWheel::PillAndStatus,
             gpu: GpuShows::Load,
             card: String::new(),
             pins: None,
@@ -1313,6 +1428,8 @@ impl Default for Bar {
             by_tray: vec![],
             tray_hidden: vec![],
             tray_arrow: false,
+            tray_pin_button: false,
+            desktop_corner: false,
         }
     }
 }
@@ -1336,6 +1453,8 @@ impl Default for Status {
             two_lines: false,
             calendar: false,
             hidden: vec![],
+            order: Part::ALL.to_vec(),
+            tray: false,
             battery_percent: Percentage::Always,
             devices: false,
             low_battery: true,
@@ -1366,13 +1485,16 @@ impl Default for PillCfg {
 impl Default for Home {
     fn default() -> Self {
         Self {
+            height: HomeHeight::Normal,
             media: true,
+            steam_downloads: false,
             new_songs: false,
             timer: true,
             stash: true,
             todo: true,
             notifications: true,
             calendar: true,
+            clock_lists: false,
             focus_minutes: 25,
             break_minutes: 0,
             timers: [5, 15],
@@ -1404,7 +1526,7 @@ impl Default for SearchCfg {
             apps_as: AppsAs::Grid,
             folders: false,
             hidden: vec![],
-            phone_link: true,
+            phone_link: false,
         }
     }
 }
@@ -1564,13 +1686,14 @@ impl Config {
         let size = &mut self.general.size;
         *size = if size.is_finite() { size.clamp(General::SIZE_MIN, General::SIZE_MAX).round() } else { 100.0 };
         self.bar.repair();
+        self.status.repair();
         let mut seen = std::collections::HashSet::new();
         self.quick.tiles.retain(|t| seen.insert(*t));
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
-        for (part, fallback) in [(&mut self.look.shadows, 100.0), (&mut self.look.corners, 100.0), (&mut self.pill.cover_softness, 62.0)] {
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(Look::TINT_MIN, Look::TINT_MAX) } else { 0.62 };
+        for (part, fallback) in [(&mut self.look.blur, 50.0), (&mut self.look.shadows, 100.0), (&mut self.look.corners, 100.0), (&mut self.pill.cover_softness, 62.0)] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { fallback };
         }
         let clamp = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
@@ -1666,6 +1789,17 @@ mod tests {
         assert_eq!((c.bar.zone(Island::Tray), c.reset(&["bar.order"]).bar.zone(Island::Tray)), (None, Some(Zone::Middle)));
     }
     #[test]
+    fn an_island_keeps_its_size_while_it_is_off() {
+        let mut c = Config::parse("[bar.sizes]\ncpu = \"wide\"\nteapot = \"compact\"\ndisk = \"huge\"\n");
+        assert_eq!((c.bar.size(Island::Cpu), c.bar.size(Island::Disk), c.bar.sizes.len()), (ItemSize::Wide, ItemSize::Normal, 1));
+        c.bar.put(Island::Cpu, None);
+        c.bar.set_size(Island::ShowDesktop, ItemSize::Compact);
+        let again = Config::parse(&c.text().unwrap());
+        assert_eq!((&again.bar, again.bar.size(Island::Cpu)), (&c.bar, ItemSize::Wide));
+        c.bar.set_size(Island::Cpu, ItemSize::Normal);
+        assert_eq!(c.bar.sizes.len(), 1);
+    }
+    #[test]
     fn timers_of_ones_own_stay_sensible() {
         let c = Config::parse("[home]\nbreak_minutes = 999\ntimers = [0, 45]\n");
         assert_eq!((c.home.break_minutes, c.home.timers, c.home.focus_minutes), (60, [1, 45], 25));
@@ -1678,6 +1812,24 @@ mod tests {
         assert_eq!(Config::parse("[quick]\ntiles = []").quick.tiles, []);
         assert_eq!(Config::parse("[quick]\ntiles = 3").quick, QuickCfg::default());
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn the_parts_of_the_status_island_can_be_arranged() {
+        use Part::*;
+        assert_eq!(Config::parse("[status]\nseconds = true").status.order, Part::ALL);
+        // What is missing, twice there or from another version.
+        let mut c = Config::parse("[status]\norder = [\"clock\", \"date\", \"teapot\", \"clock\", \"network\"]");
+        assert_eq!(c.status.order, [Tray, Weather, Keyboard, Devices, Microphone, Camera, Clock, Date, Network, Sound, Battery]);
+        // Without a battery the last of the others is the last one, and the battery keeps its place.
+        let seen = [Clock, Date, Network, Sound];
+        for (part, back, now) in
+            [(Sound, false, [Clock, Date, Network, Sound]), (Clock, false, [Date, Clock, Network, Sound]), (Sound, true, [Date, Clock, Sound, Network]), (Battery, true, [Date, Clock, Sound, Network])]
+        {
+            c.status.step(part, back, &seen);
+            assert_eq!(c.status.order.iter().filter(|p| seen.contains(p)).copied().collect::<Vec<_>>(), now);
+            assert_eq!(c.status.order.last(), Some(&Battery));
+        }
+        assert_eq!(Config::parse(&c.text().unwrap()), c);
     }
     #[test]
     fn a_tile_changes_places_only_with_its_like() {
@@ -1951,6 +2103,17 @@ mod tests {
         assert_eq!(b.zone(ShowDesktop), None);
     }
     #[test]
+    fn the_desktop_has_its_button_or_the_corner() {
+        let mut c = Config::parse("[bar]\nright = ['show-desktop']");
+        assert!(!c.bar.has_corner() && c.bar.zone(Island::ShowDesktop).is_some(), "what is there stays as it is");
+        c.bar.desktop_corner = true;
+        assert!(!c.bar.has_corner(), "the button takes its place");
+        c.bar.put(Island::ShowDesktop, None);
+        assert!(c.bar.has_corner());
+        c.bar.reset_layout();
+        assert!(!c.bar.has_corner());
+    }
+    #[test]
     fn a_middle_layout_survives_a_trip_through_the_windows_layout() {
         use Island::*;
         let mut b = Bar::default();
@@ -2117,6 +2280,8 @@ mod tests {
     }
     #[test]
     fn values_are_clamped() {
+        let c = Config::parse("[look]\ntint = 0.0\nblur = -5.0\nmaterial = \"crystal\"\n").look;
+        assert_eq!((c.tint, c.blur, c.material), (Look::TINT_MIN, 0.0, Material::Crystal));
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
         for (key, part) in [("shadows", (|l| l.shadows) as fn(&Look) -> f32), ("corners", |l| l.corners)] {

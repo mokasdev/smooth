@@ -28,13 +28,13 @@ pub fn whole(t: &Toast) -> (String, Act) {
 }
 /// A right click on it leads to a menu about whoever sent it, if that is not us.
 pub fn about(st: &State, n: &smooth_platform::notify::Note, flash: bool) -> Option<Act> {
-    (!n.aumid.is_empty()).then(|| Act::Open(What::Menu(Menu::Sender(st.sender(n), flash))))
+    (!n.aumid.is_empty()).then(|| Act::Open(What::Menu(Menu::Sender { id: st.sender(n), raw: n.aumid.clone(), flash })))
 }
 /// What else can be done about it: the words on the button, what they mean, and how wide it is.
 pub fn extra(sh: &Shared, t: &Toast) -> Option<(String, &'static str, Act, f32)> {
     let (label, name, act) = match &t.to {
         To::Timer(_) => (format!("+5 {}", tr("min")), tr("Five more minutes"), Act::Snooze),
-        To::Event(Some(link)) => (tr("Join").into(), tr("Join"), Act::Join(link.clone())),
+        To::Event(Some(_)) => (tr("Join").into(), tr("Join"), Act::NoteOpen(t.note.id)),
         _ => return None,
     };
     let w = sh.measure(&label, 13.0, 600, None).0.ceil() + 24.0;

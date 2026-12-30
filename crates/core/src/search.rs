@@ -97,11 +97,12 @@ pub fn other_layout(query: &str) -> Option<String> {
     query.chars().map(|c| if same(c) { Some(c) } else { from.chars().zip(to.chars()).find(|x| x.0 == c).map(|x| x.1) }).collect()
 }
 
-/// Higher is better; `None` when `query` does not match. Every query word must match somewhere, each may have one slip.
+/// Higher is better; `None` when `query` does not match. Every query word must match somewhere, each may have one slip, or say
+/// how it sounds.
 pub fn score(query: &str, name: &str) -> Option<i32> {
     rank(query, name, true)
 }
-/// The same without slips: for what must not happen by mistake, and for long texts, where something always looks alike.
+/// The same without slips and sounds: for what must not happen by mistake, and for long texts, where something always looks alike.
 pub fn score_exact(query: &str, name: &str) -> Option<i32> {
     rank(query, name, false)
 }
@@ -117,9 +118,18 @@ fn rank(query: &str, name: &str, slips: bool) -> Option<i32> {
             continue;
         }
         any = true;
-        total += word_score(&q, &low, &start).or_else(|| (slips && slipped(&q, &low, &start)).then_some(80))?;
+        let near = || if slipped(&q, &low, &start) { Some(80) } else { crate::sounds::score(&q, &low, &start) };
+        total += word_score(&q, &low, &start).or_else(|| if slips { near() } else { None })?;
     }
     any.then_some(total - (low.len() as i32) / 4)
+}
+
+/// Whether each word is in a name as it is typed, or by how it sounds. For a list that is only filtered.
+pub fn sounds_like(query: &str, name: &str) -> bool {
+    let low: Vec<char> = plain(name).chars().collect();
+    let start = |i: usize| i == 0 || !low[i - 1].is_alphanumeric();
+    let mut words = query.split_whitespace().map(|w| plain(w).chars().collect::<Vec<char>>()).peekable();
+    words.peek().is_some() && words.all(|q| !q.is_empty() && word_score(&q, &low, &start).or_else(|| crate::sounds::score(&q, &low, &start)).is_some())
 }
 
 /// Whether each word of `query` is somewhere in one of the texts.
@@ -211,6 +221,67 @@ pub fn program_score(query: &str, target: &str) -> Option<i32> {
         return Some(1000);
     }
     (query.len() > 1 && file.get(..query.len()).is_some_and(|f| f.eq_ignore_ascii_case(query))).then_some(290)
+}
+
+/// What comes with Windows and does not tell its English name where Windows speaks another language: packages, one of the apps
+/// in a package, and shortcuts that are called something else on the disk.
+const ENGLISH: [(&str, &str); 43] = [
+    ("Administrative Tools", "Windows Tools"),
+    ("dfrgui", "Defragment and Optimize Drives"),
+    ("LiveCaptions", "Live captions"),
+    ("Magnify", "Magnifier"),
+    ("Memory Diagnostics Tool", "Windows Memory Diagnostic"),
+    ("Microsoft.BingNews", "News"),
+    ("Microsoft.BingWeather", "Weather"),
+    ("Microsoft.CompanyPortal", "Company Portal"),
+    ("Microsoft.GetHelp", "Get Help"),
+    ("Microsoft.Getstarted", "Tips"),
+    ("Microsoft.Microsoft3DViewer", "3D Viewer"),
+    ("Microsoft.MicrosoftSolitaireCollection", "Solitaire Collection"),
+    ("Microsoft.MicrosoftStickyNotes", "Sticky Notes"),
+    ("Microsoft.MixedReality.Portal", "Mixed Reality Portal"),
+    ("Microsoft.OneDrive.Photos", "Photos"),
+    ("Microsoft.Paint", "Paint"),
+    ("Microsoft.People", "People"),
+    ("Microsoft.RemoteDesktop", "Remote Desktop"),
+    ("Microsoft.ScreenSketch", "Snipping Tool"),
+    ("Microsoft.Windows.Explorer", "File Explorer"),
+    ("Microsoft.Windows.Photos", "Photos"),
+    ("Microsoft.WindowsAlarms", "Clock"),
+    ("Microsoft.WindowsCalculator", "Calculator"),
+    ("Microsoft.WindowsCamera", "Camera"),
+    ("microsoft.windowscommunicationsapps!microsoft.windowslive.calendar", "Calendar"),
+    ("microsoft.windowscommunicationsapps!microsoft.windowslive.mail", "Mail"),
+    ("Microsoft.WindowsFeedbackHub", "Feedback Hub"),
+    ("Microsoft.WindowsMaps", "Maps"),
+    ("Microsoft.WindowsNotepad", "Notepad"),
+    ("Microsoft.WindowsSoundRecorder", "Sound Recorder"),
+    ("Microsoft.WindowsTerminal", "Terminal"),
+    ("Microsoft.YourPhone", "Phone Link"),
+    ("Microsoft.ZuneMusic", "Media Player"),
+    ("Microsoft.ZuneVideo", "Movies & TV"),
+    ("MicrosoftCorporationII.MicrosoftFamily", "Family"),
+    ("MicrosoftCorporationII.QuickAssist", "Quick Assist"),
+    ("MicrosoftWindows.Client.CBS!WebExperienceHost", "Get Started"),
+    ("MicrosoftWindows.Client.CBS!WindowsBackup", "Windows Backup"),
+    ("MicrosoftWindows.Client.CoreAI!ClickToDoApp", "Click to Do"),
+    ("RecoveryDrive", "Recovery Drive"),
+    ("services", "Services"),
+    ("VoiceAccess", "Voice access"),
+    ("windows.immersivecontrolpanel", "Settings"),
+];
+/// The English name of an app by its id, or of a shortcut by its file, if it is one of those.
+pub fn english(id: &str) -> Option<&'static str> {
+    let (family, app) = id.split_once('!').unwrap_or((id, ""));
+    // Behind the name of a package is who made it.
+    let package = family.split('_').next().unwrap_or_default();
+    ENGLISH
+        .iter()
+        .find(|(name, _)| match name.split_once('!') {
+            Some((p, a)) => p.eq_ignore_ascii_case(package) && a.eq_ignore_ascii_case(app),
+            None => name.eq_ignore_ascii_case(package),
+        })
+        .map(|e| e.1)
 }
 
 /// `yt lofi` and friends. Returns the label and the address.
@@ -391,6 +462,20 @@ mod tests {
             [("windows", cmd), ("md", cmd), ("c", cmd), ("żółw", cmd), ("update", r"C:\Chat\Update.exe"), ("chrome", r"C:\Chrome\chrome_proxy.exe"), ("notes", r"C:\notes.txt"), ("x", "")]
         {
             assert_eq!(program_score(q, target), None, "{q}");
+        }
+    }
+    #[test]
+    fn what_comes_with_windows_has_an_english_name() {
+        for (id, name) in [
+            ("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", Some("Calculator")),
+            ("microsoft.windowscommunicationsapps_8wekyb3d8bbwe!microsoft.windowslive.mail", Some("Mail")),
+            ("MicrosoftWindows.Client.CBS_cw5n1h2txyewy!Other", None),
+            ("Microsoft.Windows.Explorer", Some("File Explorer")),
+            ("magnify", Some("Magnifier")),
+            ("Microsoft.WindowsCalculatorPlus_x!App", None),
+            ("", None),
+        ] {
+            assert_eq!(english(id), name, "{id}");
         }
     }
     #[test]

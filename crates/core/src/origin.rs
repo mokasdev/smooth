@@ -32,6 +32,7 @@ pub fn bring(from: &Path, to: &Path, open: Open, seal: Seal) -> Option<Brought> 
     // No folder yet, or one with nothing but a note that was only half written.
     let new = std::fs::read_dir(to).into_iter().flatten().flatten().all(|e| e.path().extension().is_some_and(|x| x == "tmp"));
     let mut missing: Vec<String> = if new && from.is_dir() { KEPT.map(String::from).to_vec() } else { serde_json::from_str(&crate::store::read(&note)?).unwrap_or(KEPT.map(String::from).to_vec()) };
+    missing.retain(|name| KEPT.contains(&name.as_str()));
     let write_note = |names: &[String]| patiently(|| write_atomic(&note, serde_json::to_string(names)?.as_bytes()));
     // Without the note a copy that is cut short would look complete.
     if new && write_note(&missing).is_err() {
@@ -292,8 +293,10 @@ mod tests {
         assert_eq!(h.bring(), Some(Brought::default()));
         assert_eq!(h.ours("config.toml").as_deref(), Some("theirs"));
         h.theirs("events.json", "events");
-        std::fs::write(h.to().join(PENDING), r#"["config.toml","events.json"]"#).unwrap();
+        h.theirs("taskbar.txt", "original");
+        std::fs::write(h.to().join(PENDING), r#"["config.toml","events.json","taskbar.txt"]"#).unwrap();
         assert_eq!(h.bring(), Some(Brought::default()));
+        assert_eq!(h.ours("taskbar.txt"), None);
         assert_eq!(h.ours("events.json").as_deref(), Some("events"));
         assert_eq!(h.bring(), None);
     }

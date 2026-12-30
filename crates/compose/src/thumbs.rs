@@ -1,4 +1,5 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
+use crate::beacon::Beacon;
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
 use windows::core::*;
@@ -8,25 +9,25 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows_numerics::Matrix3x2;
 
-type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
+pub(crate) type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
 /// Not in the documentation, but what the system's own window switcher is made of. Without it
 /// the pictures still work, only their corners are square.
-fn shared() -> Option<Shared> {
+pub(crate) fn shared() -> Option<Shared> {
     unsafe {
         let f = GetProcAddress(GetModuleHandleW(w!("dwmapi.dll")).ok()?, PCSTR(147 as _))?;
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Shared>(f))
     }
 }
 
-struct Tree {
-    dev: IDCompositionDesktopDevice,
-    host: IDCompositionVisual2,
+pub(crate) struct Tree {
+    pub dev: IDCompositionDesktopDevice,
+    pub host: IDCompositionVisual2,
     _target: IDCompositionTarget,
 }
 
 impl Tree {
-    fn new(win: HWND) -> Option<Tree> {
+    pub fn new(win: HWND) -> Option<Tree> {
         unsafe {
             (|| -> Result<Tree> {
                 let dev: IDCompositionDesktopDevice = DCompositionCreateDevice2(None)?;
@@ -38,7 +39,7 @@ impl Tree {
             .ok()
         }
     }
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         unsafe {
             match self.dev.cast::<IDCompositionDevice>() {
                 Ok(d) => d.CheckDeviceState().is_ok_and(|ok| ok.as_bool()),
@@ -48,12 +49,17 @@ impl Tree {
     }
 }
 
+/// Not in the documentation either: the picture may be turned in space.
+pub(crate) const ENABLE_3D: u32 = 0x400_0000;
+
 pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
     shown: Vec<Pic>,
     /// The last list applied on the current tree, including windows DWM refused to register.
     wanted: Vec<(isize, Rect)>,
+    /// While there are pictures, so that what they show keeps painting.
+    beacon: Option<Beacon>,
 }
 
 struct Pic {
@@ -92,7 +98,7 @@ fn settled(tree_valid: bool, wanted: &[(isize, Rect)], list: &[(isize, Rect)]) -
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], wanted: vec![], beacon: None }
     }
     /// Whether the composition device, if created, is still valid.
     pub fn healthy(&self) -> bool {
@@ -116,10 +122,15 @@ impl Thumbs {
         self.clear();
         self.tree = None;
     }
+    /// The same while the pictures are about to come back, so what they show goes on painting.
+    pub fn reset_device(&mut self) {
+        self.clear_pics();
+        self.tree = None;
+    }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
     pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
         if !self.healthy() {
-            self.recover();
+            self.reset_device();
         }
         if self.wanted == list {
             return;
@@ -132,11 +143,11 @@ impl Thumbs {
                 Recovery::Done => break,
                 Recovery::Rebuild => {
                     rebuilt = true;
-                    self.recover();
+                    self.reset_device();
                     self.apply(list, radius, true);
                 }
                 Recovery::Plain => {
-                    self.recover();
+                    self.reset_device();
                     self.apply(list, radius, false);
                     break;
                 }
@@ -144,6 +155,11 @@ impl Thumbs {
         }
         self.wanted.clear();
         self.wanted.extend_from_slice(list);
+        if self.shown.is_empty() {
+            self.beacon = None;
+        } else if self.beacon.is_none() {
+            self.beacon = Beacon::hold();
+        }
     }
     fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
         let mut old = std::mem::take(&mut self.shown);
@@ -166,6 +182,10 @@ impl Thumbs {
         self.shown.iter().any(|p| list.iter().any(|l| l.0 == p.source))
     }
     pub fn clear(&mut self) {
+        self.clear_pics();
+        self.beacon = None;
+    }
+    fn clear_pics(&mut self) {
         self.wanted.clear();
         if self.shown.is_empty() {
             if !self.healthy() {
@@ -207,7 +227,6 @@ impl Thumbs {
             let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
             if rounded {
                 if let (Some(f), Some(t)) = (shared(), self.tree()) {
-                    const ENABLE_3D: u32 = 0x400_0000;
                     // Windows makes it small. Shrunk by the compositor, text loses whole rows of pixels.
                     let p = DWM_THUMBNAIL_PROPERTIES {
                         dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | ENABLE_3D,

@@ -83,6 +83,8 @@ pub struct Sampler {
     top_at: Option<Instant>,
     cards: Cards,
     utility: Option<Utility>,
+    /// As they were when somebody last looked.
+    disks: Vec<Disk>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -138,12 +140,14 @@ impl Sampler {
         let now = Instant::now();
         let secs = self.net_at.replace(now).map_or(0.0, |at| (now - at).as_secs_f64());
         let (down, up) = self.net.speed(traffic, secs);
-        let mut list = if ask.disks { disks() } else { vec![] };
+        // An island that had no room for a moment comes back with what it showed, not with 0 KB.
+        let mut list = if ask.disks { disks() } else { std::mem::take(&mut self.disks) };
         if ask.disk_activity && !list.is_empty() {
             self.activity(&mut list);
         } else {
             self.drives.clear();
         }
+        self.disks = list.clone();
         let gpus = if ask.gpu {
             self.cards.sample(ask.celsius, &ask.card, ask.screen)
         } else {
@@ -193,7 +197,7 @@ impl Sampler {
         // The first one is nobody: what the processor does while it does nothing.
         for e in self.processes().into_iter().filter(|e| e.id.pid != 0) {
             let old = self.per_process.remove(&e.id);
-            let cpu = old.as_ref().map_or(0.0, |o| e.used.saturating_sub(o.0) as f32 / dt as f32);
+            let cpu = process_cpu(old.as_ref().map(|o| o.0), e.used, dt);
             // The path stays the same, and so does the command line. Those of Windows itself keep it to themselves.
             let (exe, scripted) = old.map(|o| (o.1, o.2)).unwrap_or_else(|| {
                 let exe = process_path(e.id.pid).filter(|p| !p.is_empty()).unwrap_or(e.name);
@@ -227,6 +231,10 @@ impl Sampler {
         }
         vec![]
     }
+}
+
+fn process_cpu(previous: Option<u64>, used: u64, elapsed: u64) -> f32 {
+    previous.map_or(0.0, |before| used.saturating_sub(before) as f32 / elapsed as f32)
 }
 
 /// See [`smooth_core::stats::may_end`].
@@ -385,6 +393,12 @@ mod tests {
         }
     }
     #[test]
+    fn process_cpu_uses_the_change_between_samples() {
+        assert_eq!(process_cpu(Some(1_000), 1_100, 400), 0.25);
+        assert_eq!(process_cpu(None, 1_000, 400), 0.0);
+        assert_eq!(process_cpu(Some(1_000), 900, 400), 0.0);
+    }
+    #[test]
     fn this_process_is_found_with_what_it_uses() {
         let mut s = Sampler::default();
         s.top(1, By::Cpu, &HashSet::new());
@@ -456,5 +470,16 @@ mod tests {
         let out = s.sample(&Ask::default());
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
+    }
+    #[test]
+    fn disks_nobody_looks_at_keep_their_last_reading() {
+        let seen = vec![Disk { letter: 'C', free: 5 << 30, total: 9 << 30, ..Default::default() }];
+        let mut s = Sampler { disks: seen.clone(), ..Default::default() };
+        // Twice: the reading is not handed out once and then lost.
+        for _ in 0..2 {
+            assert_eq!(s.sample(&Ask::default()).disks, seen);
+        }
+        // Looked at again, they are read anew, and a drive that is gone is gone.
+        assert!(s.sample(&Ask { disks: true, ..Default::default() }).disks.iter().all(|d| d.total != 9 << 30));
     }
 }

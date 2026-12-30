@@ -53,7 +53,9 @@ way: it has the whole screen before the first frame and until the last. With *Fl
 separately and leaves the islands in place.
 Neither window ever takes part in Alt+Tab, Win+Tab or “show desktop”.
 
-Above the painted content come live window pictures from the window manager (`compose/thumbs.rs`).
+Above the painted content come live window pictures from the window manager (`compose/thumbs.rs`). Chromium stops painting what is covered, so
+while there are pictures a window nobody can see tells it otherwise, as the previews of the Windows taskbar do (`compose/beacon.rs`). The guard and
+`--restore` take that back for a program that is gone, also after `--try`.
 
 What differs between screens is in `bar.screens`, by the path of the device (`util::monitor_names`), because the names and numbers of Windows
 change with a restart. Only the difference is kept, so whatever is set for all of them still reaches every screen. A screen
@@ -70,6 +72,13 @@ cheapest that still looks like glass) and *solid* (also used when Windows is tol
 Windows 10 there is no *live*, and the wallpaper stands in. From there to Windows 11 it needs a call without documentation
 (`util::see_behind`).
 
+What the glass is like is one choice, `look.material`. *Liquid Glass* has a lens of its own (`compose/liquid_gpu.rs`). The other three differ in numbers
+only, and `core/finish.rs` says which: how solid and how blurred what is behind is, its colours, and the stops of tint and rim. *Classic* at a blur
+of 50 % is the look Smooth always had. Windows hands the live picture over already blurred and cannot give a sharper one. So below that the
+blurred picture fades out until, at 0, there is none and the desktop itself is seen; above it another blur is added. The wallpaper is
+ours to blur, so there the slider changes the picture (`finish::picture`), down to the wallpaper as it is. Glass that lets the desktop through has no
+shadow below it, which one would see, and a menu that opens over a panel without any blur is more solid instead, or nobody could read it.
+
 While power is saved (`State::saving`, by default while Windows saves energy), the wallpaper takes the place of live glass, the springs are
 the calm ones, and nothing moves without end: no sound wave, no title that scrolls by. Windows says when that begins and ends; nobody asks it.
 
@@ -82,6 +91,9 @@ blur between backdrop and tint that takes care of those (`Glass::over`).
 Windows draws a live backdrop again only where something in front of it changes. After a panel has closed, the islands could stay grey until the
 pointer passed over them, so they get a veil too faint to see for a moment (`Glass::freshen`).
 
+With `look.sheen` a faint light lies on the glass where the pointer is, and on the border next to it (`Glass::sheen`). A step of the pointer moves the
+middle of two gradients, and nothing is painted. Without the setting, without movement, while power is saved and in a contrast theme it is not even made.
+
 ## Movement
 
 `motion` describes springs by angular frequency and damping, and keeps an exact model of each one that runs. When a movement is
@@ -91,6 +103,9 @@ the compositor, whose answer would be a frame old.
 A folder in Start has its own sheet. It grows from the icon's position in the scrolled grid with the panel spring and
 returns to it with the retreat spring. The sheet stops taking clicks as soon as it starts to close. Reopening the same
 folder during that movement reuses the sheet and reverses the springs and fades.
+
+Pages and lists that one goes through in an order can come from the side they are on (`look.slide`, `views::side`). The offset of a page is
+tied to its glass by an expression, so its anchor point is moved instead.
 
 Measured, because the documentation says otherwise: what the Windows spring animation calls `Period` is `1/ω`, not the time of one
 oscillation.
@@ -245,6 +260,8 @@ Windows refuses while a file is open, and the pill passes that on.
 
 Pointing at the music brings its keys, 140 ms later, so that a pointer passing by changes nothing. The pill keeps the width it had (`state::Keys`)
 until the pointer leaves, also when the next song has another title. Otherwise the keys and the neighbours would run away from the pointer.
+A key that the player cannot use is not shown. If it can use the other one, the place stays empty; with neither, as for a single video, Play is alone
+and the title has the room.
 
 The words of a song (`core/lyrics.rs`) are off until somebody wants them. Then lrclib.net is asked once for each song, a little after it has begun,
 and what it says stays in memory. Only a recording of the same length is taken, or the words would come at the wrong time. A timer waits for the next
@@ -329,11 +346,13 @@ reserved, so no line of the desktop shows between it and a maximised window. The
 (`Glass::bare`) and move to the middle of the strip; a panel that grows out of one has them back while it is open. Next to something full screen
 there is no strip, and without the setting it is not even built.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
-copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
+copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes. Any program can send such a message, and Windows follows a wrong number of a block
+as an address (`shared.rs`): only a number that another process can have is opened, and the block is copied before it is read. Smooth's own bar
+therefore asks Explorer directly (`tray::set_appbar`).
 
 Windows asks every shell hook where a window goes when it is minimised (`HSHELL_GETMINRECT`) and waits only a moment for the answer. The
 main thread may be waiting for the next frame then, so the hook has a thread of its own (`win::listener`). It knows where the icons on the bar
-rest and passes everything else on. The animation is still the one of Windows.
+rest and passes everything else on. The animation is still the one of Windows, unless ours is wanted (*Window animations*).
 
 ## The profiles of a browser
 
@@ -384,8 +403,11 @@ reaches it), whether the pointer called it back, whether something of it is open
 - In Xbox mode every screen counts as covered by a game, and the bar reserves no space. Windows says when that mode begins and ends.
 - Pointing at “Show desktop” shows the desktop by the same effect of Windows as the preview of a window, if peeking is on.
 - “Show desktop” puts the desktop in front of a program in full screen without minimising it. What is behind the desktop covers nothing.
+  Where that order does not tell, the screen does: if the desktop is seen in the middle of it, nothing there is in full screen. A video that goes on
+  while another screen has the keyboard still covers its own.
 - The window of a screenshot tool lies over everything, the bar too, and the taskbar would not show it. The bar stays where it is below it, instead of
-  leaving and coming back for every screenshot.
+  leaving and coming back for every screenshot. It also goes below the picture of the tools that are known by name (`wins::captures`), wherever that
+  is. A window of any other program that fills the screen has no such effect on the order.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,
   and the edge is easy to hit.
 - To notice windows that come close, Smooth listens to the end of every move, and to changes of place only from the thread of the window in
@@ -446,6 +468,10 @@ pictures, rings, clock times, QR codes, the digits of a code, the keys of a play
 Pointing at a preview can show the window whole, if that is switched on. Windows has no public call for it, only `dwmapi` number 113
 (`wins::peek`). It ends with whatever closes the previews, and the guard ends it for a program that is gone.
 
+Windows tells nobody which snapped windows it shows as a group. With `bar.snaps` we go by their shape: windows that are snapped and fill a
+screen together (`layout::snap_groups`), looked for whenever the windows change. Each part of their card leads to its window, which is brought
+forward like any other. To raise all of them at once they would have to be kept on top for a moment, and one that hangs could stay there.
+
 A preview dragged out of the bar becomes a card of its own (`Overlay::haul`). It follows the pointer without a spring, on every
 screen it touches, so between two screens each shows its part. The outline is where the window will go; no outline means that
 letting go changes nothing: over the bar, over the place the preview came from, or on the same screen for a maximised window.
@@ -455,6 +481,27 @@ corrected for the scale of the other screen, and its invisible edges do not coun
 Windows keeps it on its screen otherwise. Everything is posted, never sent, so a program that hangs cannot take the bar with it.
 
 The live picture is moved, not registered again, or it would blink with every step of the mouse.
+
+## Window animations
+
+Off at first (`look.window_effects`). Nobody can replace the animation Windows plays when a window is minimised, restored or maximised,
+so what moves is a picture. The *stage* (`compose/stage.rs`) is a window over all screens that lets every click through, lies right behind the
+bar, and is hidden while nothing moves. It holds live pictures from the window manager, cut into strips, and the compositor takes each strip
+through a list of matrices. `core/warp.rs` works them out and knows nothing of Windows: a strip is a trapezium, and its lower edge
+is exactly as wide as the upper edge of the next, which is why the genie has smooth sides. One more animation is one more function there, a
+name in `config.rs`, and a line in the settings.
+
+- *Away*: when the click is ours, the picture comes first and the window goes after it. Otherwise Windows reports the start of it.
+- *Back*: after a click on the bar. The window is only told to come when its picture has arrived, since nobody may hide a window of
+  another program. Who uses the keyboard gets it at once, or the first letters would go to the window before.
+- *Maximised, and back*: the window has its new size by the time we hear of it. So the picture moves in front of a copy of what is behind the
+  window: the desktop and the other windows of that screen. Not while a window is dragged, and not for a video in full screen.
+
+Windows must not move these windows as well. The switch in the settings of Windows is for all of them, so `platform/effects.rs` tells it window
+by window (`DWMWA_TRANSITIONS_FORCEDISABLED`), only for those on the bar, and only while they are to be seen: whatever else brings one back
+does it the way of Windows. Windows cannot be asked what it was told, so each such window gets a mark first, `Mokabar.Still`. Whoever finds
+marks can undo them: we do on the way out and when it is switched off, while power is saved and during a game; the guard after a crash; the next start; and `smooth --restore`. Nothing
+is marked before the guard is there. A mutex of the session keeps it to one copy, and a trial never does it.
 
 ## Virtual desktops
 
@@ -476,6 +523,7 @@ panel with the icons. No window is asked more than eight times, so all of this c
 
 Some messengers let their icon blink when somebody writes, and do nothing else. No message says so, but the picture is blank every other
 time. Twice within 2.5 seconds is blinking (`core/blink.rs`): the app turns amber on the bar like one whose window flashes, and the pill names it if it does so for windows.
+The window stays amber until somebody has looked, but its icon hops with every message: a window that was quiet for 2.5 seconds begins anew.
 If the app has no window, a click on either is passed on to that icon, because starting some of these programs again gives a second one. When nothing
 has come of it after a second, it is started after all. In general a click on an icon in the notification area may just as well open a menu, so for an app that
 does not blink this is a line in its menu, off at first.
@@ -500,6 +548,11 @@ changes there the same way.
 with gaps, and least of all one slip of the fingers. Accents do not count in any language. Commands that end a session and the titles of windows
 only match what was typed right. `core/habits.rs` lifts what was chosen before for the same letters.
 
+After all of these come names that sound like what was typed (`core/sounds.rs`): Korean ones by the first letters of their syllables, Chinese ones by
+their Pinyin, whole or shortened. `build.rs` takes the readings from the `pinyin` crate (MIT) and packs them, some 50 KB instead of 500.
+
+What time it is elsewhere (`core/world.rs`) follows the rules of Windows for the year in question (`platform/zones.rs`), so the program knows no dates of its own.
+
 Pages of the settings and tools of Windows are one short table in `shell/search.rs`, with more words for each in every language. Windows keeps a
 longer list for its own search, but it took 17 seconds to read the first time and is full of things this computer does not have.
 Files come from the index of Windows. If wanted, they come from Everything instead while that program runs: it is asked with a message to its window and
@@ -513,9 +566,14 @@ themselves, such as `node_modules`, are left out.
 - The pins of its Start menu come from `Export-StartLayout`, once, when the user asks for them. Folders are not in there, only the apps in them. Windows
   keeps its own file encrypted, and we leave it alone.
 - The folders of its menu are the folders the shortcuts are in (`apps::sort_into_folders`).
+- Its own apps are shown in the language of Windows, and many know only their English names (`App::english`). Shortcuts have that name on the disk, and the
+  `desktop.ini` beside them says what to show instead. Packages do not tell it. Asking the 52 on one computer took over four seconds, and some of them only
+  knew the name in the language of Windows. So `search::english` is a short list of those that come with Windows.
 - What an app offers in its menu is in a file named after its id (`platform/jumps.rs`). Microsoft does not document what it looks like. So it is read only when
   that menu opens, and the first thing in it that is not a shortcut ends the reading. Many apps list no files there and leave them to Windows; those come from
   `IApplicationDocumentLists`, which is documented, and only the ones on a disk of this computer that are still there.
+  The names in there may only say where to look (`@{…?ms-resource:…}`), and so may the pictures. Both are looked up on other threads, and only in files on
+  the built-in disks or inside of the package (`core/jumps.rs` checks that before anything is opened). A recent file has the picture of its kind.
 
 ## Limits and faces
 
@@ -564,7 +622,8 @@ question itself has changed the file. Then the icon of the app is shown instead 
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
 
-New ones show in the pill or on a card in a corner. The card lies below whatever is open, and login codes stay in the pill. Whether others see the
+New ones show in the pill or on a card in a corner. The card is as far from the edges as the bar is, and moves clear of the bar only while that is out
+(`layout::corner`). It lies below whatever is open, and login codes stay in the pill. Whether others see the
 screen is only asked when there is something to tell (`platform/privacy.rs`): Windows knows about presentations, screens that show the same, and programs that
 take the picture through it. Those that take it from the graphics card go unnoticed.
 
@@ -654,7 +713,7 @@ So two things have to stay as they are, because older versions rely on them: the
 
 ## Files
 
-In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
+In `%LOCALAPPDATA%\Mokabar` (or the folder in `MOKABAR_HOME`):
 
 | | |
 |---|---|
@@ -677,7 +736,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
   `month`, `calendar`, `notes`, `notes-many`, `note`, `start`, `start-insert`, `start-new-folder`, `start-folders`, `start-folder`, `start-rename`, `search`, `clips`, `clips-pictures`, `clips-large`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `pill-weather`, `pill-music-lyrics`, `lyrics`, `bar-quiet`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
-- `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.
+- `MOKABAR_HOME` is the data folder. Two copies with different folders can run at once.
 - `SMOOTH_SCREEN=1` uses that monitor only, counted from 0; `1,2` uses both. `SMOOTH_TEST=1` is for automatic checks: the program takes neither the focus nor the clipboard.
 - `cargo run -p smooth-platform --example probe -- <part>` prints what the platform layer sees.
 

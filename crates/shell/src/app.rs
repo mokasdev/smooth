@@ -12,7 +12,7 @@ use crate::views::{self, bar, topic};
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Maker, Phase};
-use smooth_core::blink::{Blinks, REST};
+use smooth_core::blink::{Blinks, Flashes, REST};
 use smooth_core::color::Color;
 use smooth_core::config::{
     Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
@@ -39,6 +39,38 @@ use std::time::{Duration, Instant, SystemTime};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+fn due_reminders(st: &State, last: i64, now_utc: i64) -> Vec<(notify::Note, Option<String>)> {
+    let before = st.cfg.home.remind_minutes * 60;
+    if before == 0 {
+        return vec![];
+    }
+    let events = st.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str(), e.place.as_str(), e.link.as_deref()));
+    // Without a time they are kept at midnight.
+    let own = st.own.iter().filter(|e| smooth_core::date::minutes(e.start) != 0).map(|e| (e.start, e.title.as_str(), "", None));
+    let mut due: Vec<_> = events.chain(own).filter(|e| smooth_core::date::soon(e.0, before, last, st.now)).collect();
+    due.sort_by_key(|e| e.0);
+    due.into_iter()
+        .map(|(start, title, place, link)| {
+            let link = link.map(str::to_owned);
+            let body = [&st.clock(smooth_core::date::minutes(start)), place].join("  ").trim_end().to_owned();
+            let note = notify::Note {
+                id: 0,
+                app: smooth_core::APP.into(),
+                aumid: String::new(),
+                title: title.into(),
+                body,
+                at: now_utc,
+                face: None,
+                click: link.clone().map(smooth_core::toast::Click::Open),
+                source: None,
+                tray: None,
+                asks: false,
+            };
+            (note, link)
+        })
+        .collect()
+}
 
 /// Milliseconds until the computer is measured again; `None` when nobody would see it. `looks`: how often it was since somebody could see it.
 fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u64> {
@@ -109,6 +141,12 @@ pub enum Tick {
     Hold,
     /// Is the window on the pointer still wanted there?
     Haul,
+    /// The picture of a window has arrived.
+    Moves,
+    /// Is there a guard by now, so that windows may be moved?
+    Effects,
+    /// The wallpaper behind the glass is blurred in another way.
+    Wallpaper,
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
@@ -244,6 +282,7 @@ pub struct Services {
     pub badges: Option<Sender<notify::Cmd>>,
     pub keyboard: Option<Sender<keyboard::Ask>>,
     pub desks: Option<os::desks::Watch>,
+    pub edge_wheel: Option<os::wheel::Watch>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<stats::Ask>>,
@@ -297,6 +336,8 @@ pub struct App {
     raw_walls: HashMap<isize, Rc<Bitmap>>,
     /// While Wallpaper Engine is followed.
     engine: Option<os::files::Watch>,
+    engine_exit: Option<os::files::Watch>,
+    steam: Option<os::files::Watch>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// The files with limits of one's own.
@@ -305,6 +346,7 @@ pub struct App {
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
+    flashing: Flashes<isize>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Another program's file or text hangs on it, over our windows.
@@ -404,6 +446,8 @@ pub struct App {
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
     pub shots: smooth_core::stash::ShotOffers,
+    /// Windows on their way into their icons and back; see `moves`.
+    pub moves: crate::moves::Moves,
     /// The Start menu of Windows; see `start`.
     pub theirs: crate::start::Theirs,
     /// What Windows shows the volume in, and whether the pill does it instead.
@@ -442,6 +486,11 @@ fn written(path: &Path) -> Option<SystemTime> {
     path.metadata().ok()?.modified().ok()
 }
 
+/// The battery, with the energy saver as Windows last told us (`State::saver`). Newer versions of Windows can have it on
+/// while the flag that comes with the battery says it is off.
+fn with_saver(b: Option<power::Battery>, told: u8) -> Option<power::Battery> {
+    b.map(|b| power::Battery { saver: b.saver || told != 0, ..b })
+}
 fn power_source_changed(before: Option<power::Battery>, after: Option<power::Battery>) -> bool {
     before.map(|b| (b.plugged, b.saver)) != after.map(|b| (b.plugged, b.saver))
 }
@@ -488,6 +537,7 @@ impl App {
             badges: st.cfg.bar.badges.then(|| badges::start(link.post(Msg::Numbers))),
             keyboard: None,
             desks: None,
+            edge_wheel: None,
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
@@ -521,11 +571,14 @@ impl App {
             walls: HashMap::new(),
             raw_walls: HashMap::new(),
             engine: None,
+            engine_exit: None,
+            steam: None,
             used_up: HashMap::new(),
             sources: vec![],
             agents: Default::default(),
             unanswered: None,
             blinks: Default::default(),
+            flashing: Default::default(),
             hover: None,
             edge: None,
             dropping: false,
@@ -588,6 +641,7 @@ impl App {
             bubble: Default::default(),
             output: String::new(),
             banner: Default::default(),
+            moves: Default::default(),
             sketch: None,
             taking: None,
             reveal: false,
@@ -637,6 +691,7 @@ impl App {
         a.refresh_apps();
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.watch_engine();
+        a.watch_steam();
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -726,6 +781,11 @@ impl App {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
             }
+            if let Some(n) = self.st.waiting_note(Instant::now()) {
+                if !self.quiet() {
+                    self.tell_note(n);
+                }
+            }
             self.tell();
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
@@ -751,6 +811,7 @@ impl App {
         }
         // Scrolling paints on its own, without a refresh.
         self.fetch();
+        self.settle_effects();
         self.timers.iter().map(|t| t.1).chain(next).min()
     }
 
@@ -849,12 +910,15 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        if let Some(ms) = measure_every(self.shows(Island::meter), widget.is_some_and(Island::meter), self.game, self.looks) {
+        // Nobody reads a panel while the screen is off, though it may still be open.
+        let watch_memory = self.visible && self.screens.iter().any(|s| s.side == Side::Here && self.st.watch_memory(s.m.id));
+        if let Some(ms) = measure_every(watch_memory || self.shows(Island::meter), self.visible && widget.is_some_and(Island::meter), self.game, self.looks) {
             if !self.waiting(Tick::Stats) {
                 self.after(Tick::Stats, ms);
             }
         } else {
             self.cancel(Tick::Stats);
+            self.st.memory_alert.pause();
             if std::mem::take(&mut self.looks) > 0 {
                 let _ = self.to.stats.send(None);
             }
@@ -888,6 +952,14 @@ impl App {
             self.to.desks = None;
         } else if self.to.desks.is_none() {
             self.to.desks = os::desks::watch(self.link.post(Msg::Desks));
+        }
+        if self.whole_edge() {
+            if self.to.edge_wheel.is_none() {
+                self.to.edge_wheel = os::wheel::watch(self.link.post(Msg::EdgeWheel));
+            }
+            os::wheel::set_zones(self.screens.iter().filter_map(|s| s.edge_band_px(&self.st)).collect());
+        } else {
+            self.to.edge_wheel = None;
         }
         // The second hand: a running timer, or a song that is being looked at.
         let card = self.music_card();
@@ -968,6 +1040,13 @@ impl App {
                 self.look_at_keyboard();
                 self.screen_time();
                 self.expire_clips();
+                if self.st.cfg.look.auto_accent {
+                    let was = self.st.pal.accent;
+                    self.look();
+                    if self.st.pal.accent != was {
+                        self.dirty = topic::ALL;
+                    }
+                }
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Clock => {
@@ -1239,6 +1318,9 @@ impl App {
             Tick::Rooms if !taskbar::calm(Duration::from_millis(100)) => self.after(Tick::Rooms, 100),
             Tick::Rooms => self.rooms.follow(),
             Tick::Drives => self.look_for_drives(),
+            Tick::Wallpaper => self.wallpaper(),
+            Tick::Moves => self.arrive(),
+            Tick::Effects => self.take_effects(),
             Tick::Trim => {
                 if self.shown.panel.is_none() {
                     self.thin_out();
@@ -1372,6 +1454,9 @@ impl App {
                     self.restyle();
                     self.wallpaper();
                 }
+                if self.power() {
+                    self.refresh_power();
+                }
             }
             Ev::Plan => {
                 let _ = self.to.power.send(power::Pick::Refresh);
@@ -1435,17 +1520,22 @@ impl App {
             return;
         }
         if code == FLASH {
-            if h != self.st.active && self.st.attention.insert(h) {
-                self.dirty |= topic::APPS;
-                if let Some(id) = self.st.owner.get(&h).cloned() {
-                    self.poke(&self.st.icon_of(&id, h), Poke::Hop(LEAP));
-                    self.flashes(&id);
+            if h != self.st.active {
+                // It may still be amber from the message before.
+                let anew = self.flashing.lit(h, Instant::now());
+                if self.st.attention.insert(h) || anew {
+                    if let Some(id) = self.st.owner.get(&h).cloned() {
+                        self.dirty |= topic::APPS;
+                        self.poke(&self.st.icon_of(&id, h), Poke::Hop(LEAP));
+                        self.flashes(&id);
+                    }
                 }
             }
             return;
         }
         if ACTIVATED.contains(&code) {
             self.activated();
+            self.yield_to_capture();
             // Nothing of ours goes above what has just taken the whole screen: a game may lose it again over that.
             let full = wins::fullscreen(wins::foreground());
             for s in self.screens.iter().filter(|s| full != Some(s.m.id)) {
@@ -1689,10 +1779,26 @@ impl App {
         }
     }
 
+    pub fn whole_edge(&self) -> bool {
+        !self.run.trial
+            && !self.run.hands_off
+            && self.visible
+            && !self.game
+            && self.shown.menu.is_none()
+            && self.shown.panel.is_none()
+            && self.st.cfg.bar.scrolling == Scrolling::Volume
+            && self.st.cfg.bar.volume_wheel == smooth_core::config::VolumeWheel::WholeEdge
+    }
+
     pub fn message(&mut self, m: Msg) {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::EdgeWheel(delta) => {
+                if self.whole_edge() {
+                    self.edge_wheel(delta);
+                }
+            }
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1824,6 +1930,11 @@ impl App {
             }
             Msg::NotSaved(p) => self.not_saved(&p),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::WallpaperHost) => {
+                if st.cfg.bar.wallpaper_engine {
+                    self.message(Msg::DesktopChanged);
+                }
+            }
             Msg::Windows(wins::Change::Foreground) => {
                 if self.waiting(Tick::ClipOutside) && wins::foreground() != self.before {
                     self.close(false);
@@ -1836,7 +1947,16 @@ impl App {
                 }
                 self.presence();
             }
-            Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::Minimized(h)) => {
+                self.stowed(h);
+                self.after(Tick::Windows, 40);
+            }
+            Msg::Windows(wins::Change::Moved) => {
+                self.resized();
+                if self.keeps_an_eye() {
+                    self.after(Tick::Look, 60);
+                }
+            }
             Msg::Windows(wins::Change::Banner) => {
                 self.to.notes(notify::Cmd::Look);
                 if self.banner.shown(Instant::now()) {
@@ -1872,16 +1992,53 @@ impl App {
                 if let Some(t) = top {
                     st.top = t;
                 }
+                let was_mem = st.memory_alert.visible();
+                if st.cfg.bar.memory_alert {
+                    let sample = (st.stats.mem_total > 0).then(|| views::bar::part(st.stats.mem_used, st.stats.mem_total));
+                    let hold = matches!(self.hover, Some((_, Slot::Bar(Island::Memory), _))) || matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(Island::Memory)));
+                    st.memory_alert.update(st.started.elapsed().as_millis() as u64, sample, hold, smooth_core::alert::Rule::MEMORY);
+                } else {
+                    st.memory_alert.reset();
+                }
+                if st.memory_alert.visible() != was_mem {
+                    self.dirty |= topic::VIEW | topic::MEMORY;
+                }
                 // A curve always moves on, and a panel shows more than the bar.
                 self.dirty |= if matches!(self.shown.panel.as_ref().map(|p| &p.what), Some(What::Widget(_))) {
                     topic::STATS
                 } else {
                     views::bar::meters(st).iter().zip(&was).filter(|(now, was)| now != was).fold(views::bar::curves(st), |all, (m, _)| all | m.0)
                 };
+                // The next look is planned when something is painted, and numbers that say the same as before are not.
+                if self.dirty == 0 {
+                    self.demand();
+                }
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Brought(all, text) => self.brought(all, text),
             Msg::Downloaded(d) => self.downloaded(d),
+            Msg::SteamDownloads(list) => {
+                if st.cfg.home.steam_downloads && st.steam_downloads != list {
+                    st.steam_covers.retain(|path, _| list.iter().any(|d| d.cover.as_ref() == Some(path)));
+                    for path in list.iter().take(4).filter_map(|d| d.cover.as_ref()) {
+                        if !st.steam_covers.contains_key(path) {
+                            st.steam_covers.insert(path.clone(), None);
+                            jobs::steam_cover(&self.link, path.clone(), path.clone());
+                        }
+                    }
+                    st.steam_downloads = list;
+                    self.dirty |= topic::PILL | topic::VIEW;
+                }
+            }
+            Msg::SteamCover(key, px) => {
+                if let Some(slot) = st.steam_covers.get_mut(&key) {
+                    *slot = px.map(|p| {
+                        let tint = smooth_core::color::accent(&p.rgba());
+                        (Bitmap::new(p.w, p.h, p.bgra), tint)
+                    });
+                    self.dirty |= topic::PILL | topic::VIEW;
+                }
+            }
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
             Msg::Unheard(id) => {
@@ -1929,6 +2086,7 @@ impl App {
                     self.dirty |= topic::ICONS;
                 }
                 st.apps = v;
+                self.mute_balloons();
                 self.mend_pins();
                 self.windows();
                 self.refresh_search();
@@ -1978,7 +2136,13 @@ impl App {
             }
             Msg::Documents(turn, files) => {
                 if jobs::DOCUMENTS.counts(turn) && self.shown.menu.is_some() && !files.is_empty() {
-                    st.jumps.insert(0, Group { title: tr("Recent").into(), jumps: smooth_core::jumps::documents(files) });
+                    st.jumps.insert(0, Group { title: tr("Recent").into(), tasks: false, jumps: smooth_core::jumps::documents(files) });
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::JumpNames(turn, names) => {
+                if jobs::JUMPS.counts(turn) && self.shown.menu.is_some() {
+                    smooth_core::jumps::name(&mut st.jumps, &names);
                     self.dirty |= topic::VIEW;
                 }
             }
@@ -2103,15 +2267,18 @@ impl App {
                 }
                 jobs::glass_frame_done();
             }
-            Msg::DesktopChanged => self.wallpaper(),
-            Msg::Wallpapers(v, installed, running, active, recent) => {
-                st.wallpapers = v;
-                st.wall_engine = installed;
-                st.wall_engine_running = running;
-                st.wall_active = active;
-                st.wall_recent = recent;
-                if running {
-                    st.wall_tab = WallTab::Engine;
+            Msg::DesktopChanged => {
+                self.watch_engine_exit();
+                self.wallpaper();
+                if self.panel() == Some(&What::Widget(Island::Wallpaper)) {
+                    self.refresh_wallpapers();
+                }
+            }
+            Msg::Wallpapers { entries, request, installed, running, active, recent } => {
+                let Some(changed) = st.accept_wallpapers(request, entries, installed, running, active, recent) else { return };
+                if changed {
+                    self.watch_engine_exit();
+                    self.wallpaper();
                 }
                 self.dirty |= topic::WALL;
             }
@@ -2190,10 +2357,14 @@ impl App {
             Theme::Light => false,
             Theme::Auto => sys.dark,
         };
-        let accent = match cfg.look.accent.as_str() {
-            "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
-            // The file can say any colour, also one that would be lost on dark glass.
-            c => Color::parse(c).map(|c| if dark { smooth_core::color::readable(c) } else { c }),
+        let accent = if cfg.look.auto_accent {
+            Some(smooth_core::color::cycle(self.st.now, dark))
+        } else {
+            match cfg.look.accent.as_str() {
+                "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
+                // The file can say any colour, also one that would be lost on dark glass.
+                c => Color::parse(c).map(|c| if dark { smooth_core::color::readable(c) } else { c }),
+            }
         };
         let accent = accent.unwrap_or(self.st.accent);
         self.motion = Motion {
@@ -2213,9 +2384,8 @@ impl App {
         }
         self.tray_pictures();
     }
-    /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
     fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
+        self.st.plain()
     }
     fn wallpaper_glass(&self) -> bool {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
@@ -2266,13 +2436,17 @@ impl App {
         }
         self.dirty |= topic::VIEW;
     }
+    fn refresh_wallpapers(&mut self) {
+        self.st.wall_request += 1;
+        jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine, self.st.wall_request);
+    }
     pub fn wallpaper(&self) {
         let glass = self.wallpaper_glass();
         let raw = self.liquid_glass() && glass;
         // The accent colour needs the main screen only.
         let n = if glass || raw || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
         let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
-        jobs::wallpaper(&self.link, v, glass, raw, self.st.cfg.bar.wallpaper_engine);
+        jobs::wallpaper(&self.link, v, glass.then(|| smooth_core::finish::picture(&self.st.cfg.look)), raw, self.st.cfg.bar.wallpaper_engine);
     }
 
     /// The screens that get a bar. Notes on the way which ones there are to choose from.
@@ -2369,6 +2543,8 @@ impl App {
         self.st.apps_folder = None;
         self.cancel(Tick::StartGroup);
         self.st.tray_drag = None;
+        self.st.app_drag = None;
+        self.end_moves();
         self.gfx.recover();
         if self.build().is_ok() {
             if self.failed >= GIVE_BACK {
@@ -2454,7 +2630,7 @@ impl App {
         let f = s.surface(slot).filter(|f| f.what == What::Island(Island::Pill))?;
         let what = self.st.pill(s.m.id);
         if s.edge.upright() {
-            return matches!(what, Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents).then(|| (s.m.id, bar::pill_width(&self.st, &self.gfx.shared, s.ctx)));
+            return matches!(what, Pill::Media | Pill::Timer | Pill::SteamDownload | Pill::Next(..) | Pill::Agents).then(|| (s.m.id, bar::pill_width(&self.st, &self.gfx.shared, s.ctx)));
         }
         (self.st.cfg.pill.keys && what == Pill::Media).then_some((s.m.id, f.rect.w))
     }
@@ -2542,6 +2718,7 @@ impl App {
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
             taskbar::finish(Duration::from_millis(300));
+            self.mute_balloons();
             tray::start(self.link.post(Msg::Tray));
         } else if on {
             tray::stop();
@@ -2553,13 +2730,21 @@ impl App {
         }
         self.reserve();
     }
+    /// Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
+    /// too, to leave the window in front its buttons.
+    fn keeps_an_eye(&self) -> bool {
+        let c = &self.st.cfg;
+        let follow = |h: Hide| h == Hide::Covered || h == Hide::Always && matches!(c.bar.edge, Edge::Top | Edge::Right);
+        c.bar.backing == Backing::Filled || self.screens.iter().any(|s| follow(self.st.hide_on(s.m.id)))
+    }
+    /// Hear about every step of the window in front, but only if that matters to somebody.
+    pub fn follow(&self) {
+        wins::FOLLOW.store(self.keeps_an_eye() || self.moves.on(), Relaxed);
+    }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
+        self.follow();
         let c = &self.st.cfg;
-        // Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
-        // too, to leave the window in front its buttons.
-        let follow = |h: Hide| h == Hide::Covered || h == Hide::Always && matches!(c.bar.edge, Edge::Top | Edge::Right);
-        wins::FOLLOW.store(c.bar.backing == Backing::Filled || self.screens.iter().any(|s| follow(self.st.hide_on(s.m.id))), Relaxed);
         let on = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial && !self.xbox;
         for s in &mut self.screens {
             s.reserve(&self.st, on && self.st.hide_on(s.m.id) == Hide::Never);
@@ -2670,7 +2855,8 @@ impl App {
         // From here on the others do not exist.
         owner.retain(|h, _| list.iter().any(|w| w.hwnd == *h));
         st.away = list.iter().map(|w| w.hwnd).filter(|h| !on_bar && wins::elsewhere(*h)).collect();
-        let pairs: Vec<(isize, String)> = list.iter().filter(|w| !st.away.contains(&w.hwnd)).map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
+        // Always-on-top windows that are no tasks are for the switcher, not for a button.
+        let pairs: Vec<(isize, String)> = list.iter().filter(|w| !w.topmost && !st.away.contains(&w.hwnd)).map(|w| (w.hwnd, owner[&w.hwnd].clone())).collect();
         if st.cfg.bar.pins.is_none() && self.pins_were != pins {
             // The taskbar's pins arrive after the first look at the windows, and again with better ids. An arrangement
             // of one's own is in the settings.
@@ -2705,6 +2891,9 @@ impl App {
         let new: Vec<isize> = list.iter().rev().map(|w| w.hwnd).filter(|h| !st.opened.contains(h)).collect();
         st.opened.extend(new);
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
+        // With every change, so that a group is still known once a part of it has been minimised.
+        self.find_snaps();
+        self.remember_places();
         self.recent.retain(|h| wins::exists(*h));
         for h in self.switch_all.clone() {
             if !self.st.wins.iter().any(|w| w.hwnd == h) {
@@ -2750,10 +2939,9 @@ impl App {
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id).map(|w| w.hwnd);
-            if self.xbox
-                || scaled.contains(&s.m.id)
-                || [Some(front).filter(|h| !behind.contains(h)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input))
-            {
+            let fills = |h: isize| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input) && !wins::captures(h, &s.m);
+            let (first, was) = (top.is_some_and(fills), self.covered.contains(&s.m.id));
+            if self.xbox || scaled.contains(&s.m.id) || smooth_core::tasks::covered(!behind.contains(&front) && fills(front), first, was, || wins::desktop_seen(&s.m)) {
                 covered.push(s.m.id);
             }
         }
@@ -2809,6 +2997,7 @@ impl App {
         if self.shown.panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)) && self.covered.contains(&p.monitor) && wins::fullscreen(front) == Some(p.monitor)) {
             self.close(false);
         }
+        self.yield_to_capture();
         self.aside();
         if self.revealed.is_none() {
             self.beckoned = None;
@@ -2934,7 +3123,7 @@ impl App {
 
     fn power(&mut self) -> bool {
         let before = self.st.battery;
-        let b = power::battery();
+        let b = with_saver(power::battery(), self.st.saver);
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
@@ -3000,6 +3189,7 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
+            What::Widget(Island::Tray) => self.st.tray_island(monitor),
             What::Widget(i) => *i,
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
@@ -3021,6 +3211,9 @@ impl App {
             self.st.settings_page = *p;
         }
         let fresh = self.panel() != Some(&what);
+        if matches!(what, What::Windows(_)) {
+            self.find_snaps();
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.cover();
@@ -3070,10 +3263,21 @@ impl App {
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
         self.stop_browsing();
+        if matches!(what, What::Windows(_)) {
+            self.find_snaps();
+        }
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
+    }
+    fn find_snaps(&mut self) {
+        let st = &mut self.st;
+        let snaps = if st.cfg.bar.snaps { wins::snaps(&st.wins, &st.snaps) } else { vec![] };
+        if snaps != st.snaps {
+            st.snaps = snaps;
+            self.dirty |= topic::APPS;
+        }
     }
     /// A panel does not leave with the pointer while a menu is open or something is held.
     fn keeps(&self) -> bool {
@@ -3157,7 +3361,7 @@ impl App {
             }
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Weather => self.st.forecast = 0,
-            What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link, self.st.cfg.bar.wallpaper_engine),
+            What::Widget(Island::Wallpaper) => self.refresh_wallpapers(),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
@@ -3165,6 +3369,8 @@ impl App {
             }
             What::Widget(i) if i.meter() => {
                 self.st.top.clear();
+                // How hard each program works needs two looks, as the processor's load does.
+                self.looks = 0;
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
@@ -3274,10 +3480,15 @@ impl App {
         self.clear_tray_menu();
         // What was asked for another menu does not belong into this one.
         jobs::DOCUMENTS.next();
+        let turn = jobs::JUMPS.next();
         if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
             self.st.jumps = if self.st.cfg.bar.jumps { smooth_platform::jumps::read(id) } else { vec![] };
             if self.st.cfg.bar.jumps && !has_recent(&self.st.jumps) && self.st.app(id).is_some() && smooth_platform::apps::opens_files(id) {
                 jobs::documents(&self.link, id.clone());
+            }
+            let unknown = smooth_core::jumps::resources(&self.st.jumps);
+            if !unknown.is_empty() {
+                jobs::jump_names(&self.link, turn, unknown);
             }
         }
         if let What::Menu(Menu::App(id) | Menu::One(id, _)) = &what {
@@ -3332,7 +3543,8 @@ impl App {
             notify::Event::Denied => self.st.notes_denied = true,
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
-                self.st.notes = v;
+                self.st.set_windows_notes(v);
+                self.st.prune_waiting();
                 if !new.is_empty() {
                     self.banner.told(Instant::now());
                 }
@@ -3343,7 +3555,7 @@ impl App {
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
-                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.mutes(n)).cloned().collect();
+                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id)).cloned().collect();
                 for n in fresh.into_iter().rev() {
                     self.toast(n);
                 }
@@ -3374,6 +3586,9 @@ impl App {
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
+        if self.st.mutes(&n) {
+            return;
+        }
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
         let text = format!("{}\n{}", n.title, n.body);
@@ -3390,10 +3605,10 @@ impl App {
         if [Maker::T3, Maker::Copilot].iter().any(|m| self.st.cfg.alerts.of(*m) != Agents::Off && self.st.app_by(*m).is_some_and(|a| a.id == self.st.sender(&n))) {
             return;
         }
-        let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
+                self.st.forget_waiting(n.id);
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 if self.shared() {
                     return;
@@ -3404,17 +3619,21 @@ impl App {
                 return;
             }
         }
-        if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
-            self.st.told_on = self.teller();
-            self.dirty |= topic::NOTES;
+        if self.st.cfg.alerts.in_pill && !self.quiet() && !self.st.wait_to_tell(&n, Instant::now()) {
+            self.tell_note(n);
         }
+    }
+    fn tell_note(&mut self, n: notify::Note) {
+        let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
+        self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+        self.st.told_on = self.teller();
+        self.dirty |= topic::NOTES;
     }
     /// Whoever only flashes says nothing, but can be named.
     fn flashes(&mut self, id: &str) {
         let told = self.st.toast.as_ref().is_some_and(|t| self.st.sender(&t.note) == id);
         let alerts = &self.st.cfg.alerts;
-        if alerts.flashing && !told && !alerts.muted.iter().chain(&alerts.no_flash).any(|m| m == id) {
+        if alerts.flashing && !told && !alerts.no_flash.iter().any(|m| m.eq_ignore_ascii_case(id)) {
             let app = self.st.app_name(id);
             let body = tr("Wants your attention").into();
             self.toast(notify::Note { id: 0, app: app.clone(), aumid: id.into(), title: app, body, at: util::now(), face: None, click: None, source: None, tray: None, asks: false });
@@ -3518,14 +3737,20 @@ impl App {
     fn clear_tray_menu(&mut self) {
         self.tray_menu = None;
         self.cancel(Tick::TrayMenu);
-        self.make_way(0);
+        self.yield_to_capture();
+    }
+    /// A tray icon whose menu is open has the say until that is gone.
+    fn yield_to_capture(&mut self) {
+        if self.tray_menu.is_none() {
+            self.make_way(wins::foreground());
+        }
     }
     /// What a tray icon opens may lie where the bar is, and not all of it stays on top by itself. The bar goes below it, but
-    /// not below a window that is there to stay.
+    /// not below a window that is there to stay. It goes below the picture of a screenshot tool too, on every screen that covers.
     fn make_way(&mut self, front: isize) {
         let menu = self.tray_menu.as_ref().filter(|m| front != 0 && front != m.input && !wins::stays(front) && (m.focus == MenuFocus::App || wins::pid(util::hwnd(front)) == m.pid));
         for s in &mut self.screens {
-            s.make_way(if menu.is_some_and(|m| m.input == s.input) { front } else { 0 });
+            s.make_way(if menu.is_some_and(|m| m.input == s.input) || wins::captures(front, &s.m) { front } else { 0 });
         }
     }
 
@@ -3576,6 +3801,10 @@ impl App {
             icons.insert(format!("tray:{i}"), b);
         }
     }
+    fn mute_balloons(&self) {
+        let paths = self.st.cfg.alerts.muted.iter().filter_map(|id| self.st.sender_path(id));
+        tray::mute_balloons(paths.collect());
+    }
     fn tray(&mut self, e: tray::Event) {
         match e {
             tray::Event::Icons(mut v) => {
@@ -3601,11 +3830,10 @@ impl App {
             }
             tray::Event::Balloon { hwnd, title, body, icon } => {
                 // Its icon may be one from before we started, which nobody told us about.
-                let id = self.st.app_of(util::process_path(tray::window_pid(hwnd)).unwrap_or_default());
-                if !self.st.cfg.alerts.muted.contains(&id) {
-                    let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, asks: false });
-                }
+                let path = util::process_path(tray::window_pid(hwnd)).or_else(|| icon.as_ref().and_then(|i| util::process_path(tray::owner_pid(i))));
+                let id = self.st.app_of(path.unwrap_or_default());
+                let app = self.st.app_name(&id);
+                self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, asks: false });
             }
         }
     }
@@ -3790,18 +4018,25 @@ impl App {
     }
 
     /// Tell about what will begin, for whoever wants that.
+    /// Events whose reminder moment falls between `last` and `st.now`.
     fn remind(&mut self, last: i64) {
-        let (st, before) = (&self.st, self.st.cfg.home.remind_minutes * 60);
-        if before == 0 || self.shared() {
+        let due = due_reminders(&self.st, last, util::now());
+        if due.is_empty() {
             return;
         }
-        let events = st.events.iter().filter(|e| !e.all_day).map(|e| (e.start, &e.title, e.place.as_str(), &e.link));
-        // Without a time they are kept at midnight.
-        let own = st.own.iter().filter(|e| smooth_core::date::minutes(e.start) != 0).map(|e| (e.start, &e.title, "", &None));
-        let due = events.chain(own).filter(|e| smooth_core::date::soon(e.0, before, last, st.now)).min_by_key(|e| e.0);
-        let Some((title, link, when)) = due.map(|(start, title, place, link)| (title.clone(), link.clone(), [&st.clock(smooth_core::date::minutes(start)), place].join("  "))) else { return };
-        let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
-        self.say_long(&title, when.trim_end(), To::Event(link));
+        let mut first = None;
+        for (note, link) in due {
+            let filed = self.st.push_own_note(note);
+            first.get_or_insert((filed, link));
+        }
+        self.dirty |= topic::NOTES;
+        if let Some((note, link)) = first.filter(|_| !self.shared()) {
+            let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
+            self.say_long(&note.title, &note.body, To::Event(link));
+            if let Some(t) = &mut self.st.toast {
+                t.note = note;
+            }
+        }
     }
     /// Say something that somebody who has just left the desk should still find.
     fn say_long(&mut self, title: &str, body: &str, to: To) {
@@ -3851,6 +4086,9 @@ impl App {
             return;
         }
         self.unsaved.config = true;
+        if was.alerts.muted != now.alerts.muted {
+            self.mute_balloons();
+        }
         self.after(Tick::Save, 400);
         if was.look != now.look || was.general.language != now.general.language || was.bar.round_icons != now.bar.round_icons {
             if was.look.font != now.look.font {
@@ -3859,6 +4097,9 @@ impl App {
             self.look();
             if (was.look.glass, was.look.material, was.look.saving) != (now.look.glass, now.look.material, now.look.saving) {
                 self.wallpaper();
+            } else if was.look.blur != now.look.blur && self.wallpaper_glass() {
+                // Each picture takes a moment, so not for every step of the slider.
+                self.later(Tick::Wallpaper, 120);
             }
             self.after(Tick::Restyle, 25);
         }
@@ -3918,7 +4159,7 @@ impl App {
         if now.reads_notifications() != self.to.notes.is_some() {
             self.to.notes(notify::Cmd::Stop);
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
-            self.st.notes.clear();
+            self.st.set_windows_notes(vec![]);
             self.st.notes_denied = false;
         }
         self.banners();
@@ -3972,23 +4213,45 @@ impl App {
             self.looks = 0;
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.start_button != now.bar.start_button
+            || was.bar.icons != now.bar.icons
+            || was.bar.magnify != now.bar.magnify
+            || was.bar.growth != now.bar.growth
+            || was.bar.icon_size != now.bar.icon_size
+        {
             self.after(Tick::Restyle, 0);
         }
         if now.bar.zone(Island::Wallpaper).is_some() && was.bar.zone(Island::Wallpaper).is_none() {
             self.wallpaper();
         }
+        if was.home.steam_downloads != now.home.steam_downloads {
+            self.watch_steam();
+        }
         if was.bar.wallpaper_engine != now.bar.wallpaper_engine {
             self.watch_engine();
             self.wallpaper();
-            jobs::wallpapers(&self.link, now.bar.wallpaper_engine);
+            self.refresh_wallpapers();
         }
         self.dirty = topic::ALL;
     }
 
+    fn watch_steam(&mut self) {
+        self.steam = if self.st.cfg.home.steam_downloads {
+            os::steam::watch(self.link.post(Msg::SteamDownloads))
+        } else {
+            self.st.steam_downloads.clear();
+            self.st.steam_covers.clear();
+            None
+        };
+    }
+
     /// Wallpaper Engine is only followed while that is wanted.
     fn watch_engine(&mut self) {
+        self.watch_engine_exit();
         self.engine = if self.st.cfg.bar.wallpaper_engine { os::wallpaper_engine::watch(self.link.post(|()| Msg::DesktopChanged)) } else { None };
+    }
+    fn watch_engine_exit(&mut self) {
+        self.engine_exit = if self.st.cfg.bar.wallpaper_engine { os::wallpaper_engine::watch_exit(self.link.post(|()| Msg::DesktopChanged)) } else { None };
     }
     fn watch_sources(&mut self) {
         let files: Vec<&String> = self.st.cfg.ai.sources.iter().filter(|s| !s.starts_with("https://")).collect();
@@ -4012,9 +4275,11 @@ impl App {
         if at.is_none() {
             return;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else { return self.after(Tick::Reread, 1000) };
+        // Busy for a moment: whoever writes it may be halfway through.
+        let Ok(bytes) = std::fs::read(&path) else { return self.after(Tick::Reread, 1000) };
         self.config_at = at;
-        if let Some(c) = Config::changed(&text) {
+        // In whatever way it was saved: the `>` of PowerShell writes what Notepad calls Unicode. What is no text changes nothing.
+        if let Some(c) = smooth_core::store::text(&bytes).and_then(|t| Config::changed(&t)) {
             self.set(|now| *now = c);
             self.unsaved.config = false;
         }
@@ -4085,6 +4350,7 @@ impl App {
         jobs::stop_glass();
         smooth_platform::indicator::stop();
         self.tray_hover.end();
+        self.drop_effects();
         self.screens.clear();
         smooth_compose::LiquidGpu::close();
         if !self.run.trial {
@@ -4176,7 +4442,7 @@ mod tests {
 
     #[test]
     fn a_game_behind_the_desktop_covers_nothing() {
-        let win = |hwnd, minimized| wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 1 };
+        let win = |hwnd, minimized| wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: String::new(), pid: 1, minimized, monitor: 1, topmost: false };
         let all = [win(1, true), win(2, false), win(3, false)];
         let seen = |behind: &[isize]| in_sight(&all, behind).map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!((seen(&[]), seen(&[2])), (vec![2, 3], vec![3]));
@@ -4241,6 +4507,20 @@ mod tests {
     }
 
     #[test]
+    fn battery_shows_the_saver_that_only_a_notification_tells() {
+        let off = Some(bat(80, false, false, false, Some(240)));
+        let on = Some(bat(80, false, false, true, Some(240)));
+        assert_eq!(with_saver(off, 0), off);
+        // 1 is the older notification, 2 the newer one, see `Ev::Saver`.
+        for told in 1..=3 {
+            assert_eq!(with_saver(off, told), on);
+            assert!(power_source_changed(off, with_saver(off, told)));
+        }
+        assert_eq!(with_saver(on, 0), on);
+        assert_eq!(with_saver(None, 2), None);
+    }
+
+    #[test]
     fn power_source_changed_ignores_level_charging_or_none() {
         let base = Some(bat(80, false, false, false, Some(240)));
         assert!(!power_source_changed(base, Some(bat(79, false, false, false, Some(240)))));
@@ -4248,5 +4528,27 @@ mod tests {
         assert!(!power_source_changed(base, Some(bat(80, true, false, false, Some(240)))));
         assert!(!power_source_changed(base, Some(bat(81, true, false, false, None))));
         assert!(!power_source_changed(None, None));
+    }
+
+    #[test]
+    fn due_reminders_collects_events_and_own_entries() {
+        let mut st = State::new(Config::default(), util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.now = 10_000;
+        st.events.push(smooth_core::ics::Event { start: 10_600, end: 11_000, all_day: false, title: "Sync".into(), place: "Room 2".into(), link: Some("https://meet.example/sync".into()) });
+        st.own.push(smooth_core::store::OwnEvent { id: 1, start: 10_540, title: "Call".into() });
+        assert!(due_reminders(&st, 9_940, 500).is_empty());
+
+        st.cfg.home.remind_minutes = 10;
+        let due = due_reminders(&st, 9_939, 500);
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0].0.title, "Call");
+        assert_eq!(due[0].0.app, smooth_core::APP);
+        assert!(due[0].0.aumid.is_empty());
+        assert_eq!(due[0].0.click, None);
+        assert_eq!(due[0].1, None);
+        assert_eq!(due[1].0.title, "Sync");
+        assert!(due[1].0.body.ends_with("Room 2"));
+        assert_eq!(due[1].0.click, Some(smooth_core::toast::Click::Open("https://meet.example/sync".into())));
+        assert_eq!(due[1].1.as_deref(), Some("https://meet.example/sync"));
     }
 }

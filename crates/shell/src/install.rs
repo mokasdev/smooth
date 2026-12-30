@@ -206,7 +206,7 @@ pub fn uninstall() -> Done {
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
     // A folder chosen by a variable may hold more than our files.
-    let ours = std::env::var_os("SMOOTH_HOME").is_none() && util::data_dir().exists();
+    let ours = std::env::var_os("MOKABAR_HOME").is_none() && util::data_dir().exists();
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         let _ = std::fs::remove_dir_all(util::data_dir());
     } else if ours {
@@ -264,8 +264,7 @@ fn claude_account() -> String {
 fn before_us(settings: &Path) -> PathBuf {
     settings.with_extension("json.before-mokabar")
 }
-/// The status line the user had before, which keeps working. Not with the name the original has for it: with `SMOOTH_HOME` both
-/// can have the same folder, and the original would run itself without end.
+/// The status line the user had before, kept separately from the original's own backup.
 fn earlier_line(data: &Path) -> PathBuf {
     data.join("claude-line-mokabar.txt")
 }

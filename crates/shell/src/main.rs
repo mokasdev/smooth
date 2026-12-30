@@ -11,6 +11,7 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod moves;
 mod overlay;
 mod pick;
 mod render;
@@ -25,7 +26,7 @@ mod update;
 mod views;
 mod win;
 
-use smooth_platform::{original, taskbar, util, vault};
+use smooth_platform::{effects, original, taskbar, util, vault};
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
@@ -75,10 +76,10 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
-        "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
+        "--guard" => guard::detach(arg(1).parse().unwrap_or(0), arg(2) == "--try"),
+        "--watch" => guard::watch(arg(1).parse().unwrap_or(0), arg(2) == "--try"),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
-        "--restore" => guard::give_back(),
+        "--restore" => guard::restore(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
@@ -100,10 +101,6 @@ fn main() {
 }
 
 fn run(trial: bool, at_logon: bool) {
-    // Only for a start: a copy that is there already is still called.
-    if !trial && !guard::running() && original::running() {
-        return install::tell(smooth_core::origin::close_it_first());
-    }
     let since = Instant::now();
     while !guard::alone() {
         if at_logon {
@@ -115,7 +112,13 @@ fn run(trial: bool, at_logon: bool) {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    if std::env::var_os("SMOOTH_HOME").is_none() {
+    if !trial && !original::reserve_taskbar() {
+        if !at_logon {
+            install::tell(smooth_core::origin::close_it_first());
+        }
+        return;
+    }
+    if std::env::var_os("MOKABAR_HOME").is_none() {
         let brought = smooth_core::origin::bring(&original::data_dir(), &util::data_dir(), vault::unseal, vault::seal);
         if let Some(news) = brought.and_then(|b| b.news()) {
             // The bar does not wait for the answer.
@@ -128,10 +131,11 @@ fn run(trial: bool, at_logon: bool) {
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
-        guard::start();
-        if !how.hands_off {
-            install::mend_autostart();
-        }
+        effects::tidy();
+    }
+    guard::start(trial);
+    if !trial && !how.hands_off {
+        install::mend_autostart();
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
@@ -141,6 +145,7 @@ fn run(trial: bool, at_logon: bool) {
         panicked()
     }));
     if let Err(e) = app::start(how) {
+        effects::leave();
         taskbar::give_back(PATIENCE);
         install::failed(&e);
         std::process::exit(1);
@@ -154,6 +159,7 @@ fn panicked() -> ! {
         util::end_thread();
     }
     smooth_core::store::finish_writing();
+    effects::restore();
     taskbar::give_back(PATIENCE);
     util::end_process(guard::PANIC)
 }

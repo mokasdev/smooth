@@ -5,20 +5,23 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.ref }}
+
 env:
   TAG: ${{ github.ref_name }}
 
 jobs:
   # Everything that runs code of others, such as the build scripts of libraries, happens here and may only read.
   build:
+    if: github.repository == 'mokasdev/smooth'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: windows-latest, file: mokabar.exe }
           - { os: windows-11-arm, file: mokabar-arm64.exe }
     runs-on: ${{ matrix.os }}
-    # Nobody waits for a version because the one for ARM64 did not work out.
-    continue-on-error: ${{ matrix.file != 'mokabar.exe' }}
     permissions:
       contents: read
     defaults:
@@ -30,8 +33,9 @@ jobs:
           persist-credentials: false
       - name: The tag, the program and the changelog agree
         run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           v="${TAG#v}"
-          grep -qx "version = \"$v\"" Cargo.toml
+          grep -Fqx "version = \"$v\"" Cargo.toml
           awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
@@ -56,33 +60,35 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: write
       id-token: write
       attestations: write
       artifact-metadata: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: out
-      - run: cat mokabar*.sha256 > SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt
+      - run: |
+          sha256sum mokabar.exe mokabar-arm64.exe > SHA256SUMS.txt
+          cat mokabar.exe.sha256 mokabar-arm64.exe.sha256 | diff - SHA256SUMS.txt
+          test -s notes.md
         working-directory: out
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
-          subject-path: out/mokabar*.exe
-      # Running copies look for the file with the name for their processor, and compare it with the sum GitHub keeps.
-      # When a build that failed is run again, the version is out already and only gets the missing file.
-      - run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" out/mokabar*.exe out/SHA256SUMS.txt --clobber
-          else
-            gh release create "$TAG" out/mokabar*.exe out/SHA256SUMS.txt --verify-tag --title "Mokabar ${TAG#v}" --notes-file out/notes.md
-          fi
+          subject-path: |
+            out/mokabar.exe
+            out/mokabar-arm64.exe
+      - name: Publish a new version without replacing an existing one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" out/mokabar.exe out/mokabar-arm64.exe out/SHA256SUMS.txt \
+            --verify-tag --title "Mokabar ${TAG#v}" --notes-file out/notes.md

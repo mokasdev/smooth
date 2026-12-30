@@ -1,5 +1,6 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod agents;
+pub mod alert;
 pub mod api;
 pub mod applist;
 pub mod banner;
@@ -18,6 +19,7 @@ pub mod downloads;
 pub mod edit;
 pub mod feeds;
 pub mod finger;
+pub mod finish;
 pub mod flow;
 pub mod gpu;
 pub mod habits;
@@ -42,6 +44,7 @@ pub mod release;
 pub mod removal;
 pub mod search;
 pub mod secrets;
+mod sounds;
 pub mod start;
 pub mod stash;
 pub mod stats;
@@ -52,7 +55,9 @@ pub mod touchpad;
 pub mod tray_menu;
 pub mod usage;
 pub mod wallpaper_engine;
+pub mod warp;
 pub mod wheel;
+pub mod world;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

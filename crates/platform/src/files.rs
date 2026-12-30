@@ -12,8 +12,16 @@ use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 
-/// Somebody watches a folder for as long as this is kept.
+/// The worker can wait on this event alongside the handles it watches.
 pub struct Watch(Arc<OwnedHandle>);
+impl Watch {
+    pub(crate) fn start(name: &str, work: impl FnOnce(HANDLE) + Send + 'static) -> Option<Self> {
+        let end = Arc::new(unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None).ok()?.0) });
+        let kept = Self(end.clone());
+        crate::util::thread(name, move || work(HANDLE(end.as_raw_handle())));
+        Some(kept)
+    }
+}
 impl Drop for Watch {
     fn drop(&mut self) {
         unsafe {
@@ -28,12 +36,10 @@ pub fn watch(dir: &Path, mut post: impl FnMut() + Send + 'static) -> Option<Watc
 }
 /// The same for a folder that has to be looked for first, which may take a while.
 pub fn watch_found(find: impl FnOnce() -> Option<PathBuf> + Send + 'static, mut post: impl FnMut(&Path) + Send + 'static) -> Option<Watch> {
-    let end = Arc::new(unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None).ok()?.0) });
-    let kept = Watch(end.clone());
-    crate::util::thread("files-watch", move || unsafe {
+    Watch::start("files-watch", move |end| unsafe {
         let Some(dir) = find() else { return };
         let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
-        while WaitForMultipleObjects(&[HANDLE(end.as_raw_handle()), h], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1 {
+        while WaitForMultipleObjects(&[end, h], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1 {
             // Asked for again first, so that nothing is missed in between.
             let more = FindNextChangeNotification(h).is_ok();
             post(&dir);
@@ -42,8 +48,7 @@ pub fn watch_found(find: impl FnOnce() -> Option<PathBuf> + Send + 'static, mut 
             }
         }
         let _ = FindCloseChangeNotification(h);
-    });
-    Some(kept)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]

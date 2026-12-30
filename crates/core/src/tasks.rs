@@ -31,6 +31,14 @@ pub fn show_desktop(away: &mut Vec<isize>, open: &[isize], here: impl Fn(isize) 
     Desktop::Clear(open.to_vec())
 }
 
+/// Whether a screen belongs to something full screen: to the window in front (`front`), or to the first one on that screen
+/// (`first`), such as a video that goes on beside the screen somebody works on. The first one can also be out of sight, and then
+/// the desktop is seen in its place. `desktop` is asked for that only when it matters, and says `None` while ours is all there is to
+/// see; then it stays as it was.
+pub fn covered(front: bool, first: bool, was: bool, desktop: impl FnOnce() -> Option<bool>) -> bool {
+    front || first && desktop().map_or(was, |seen| !seen)
+}
+
 /// `order` is the user's arrangement and survives between calls; new apps go to its end.
 /// `windows` are `(window, app id)`, front to back.
 pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, String)], hidden: &[String]) -> Vec<Task> {
@@ -437,6 +445,16 @@ pub fn pinned_as<'a>(app: &'a str, pins: &'a [String], shortcuts: &[Shortcut]) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_video_covers_its_screen_until_the_desktop_is_seen_there() {
+        assert!(covered(false, true, false, || Some(false)), "another screen was clicked, the video goes on");
+        assert!(!covered(false, true, true, || Some(true)), "it is behind the desktop");
+        for was in [true, false] {
+            assert_eq!(covered(false, true, was, || None), was, "a panel of ours lies over everything");
+            assert!(covered(true, true, was, || unreachable!()), "what is in front needs no second look");
+            assert!(!covered(false, false, was, || unreachable!()));
+        }
+    }
     #[test]
     fn show_desktop_brings_back_what_it_put_away() {
         let mut away = vec![];

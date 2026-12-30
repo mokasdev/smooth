@@ -17,6 +17,10 @@ type Of = fn(&Words) -> &Vec<&'static str>;
 fn has(say: Say, of: Of, word: &str) -> bool {
     say.iter().any(|w| of(w).contains(&word))
 }
+/// One of these words, by its letters alone. A tone mark (`ชั่วโมง`), a sign that joins two letters (`ঘণ্টা`) and a point (`ชม.`) are none.
+fn spelled(say: Say, of: Of, letters: &str) -> bool {
+    !letters.is_empty() && say.iter().flat_map(|w| of(w)).any(|p| p.chars().filter(|c| c.is_alphabetic()).eq(letters.chars()))
+}
 /// How many of the words from `at` on are one of these phrases, the longest one counts.
 fn phrase(say: Say, of: Of, low: &[String], at: usize) -> Option<usize> {
     let fits = |p: &str| {
@@ -100,6 +104,8 @@ fn without_ending<'a>(say: Say, tok: &'a str) -> &'a str {
 }
 /// The part after the hour: `30`, `30分`, or half of it.
 fn minutes(say: Say, m: &str) -> Option<i64> {
+    // What may stand behind the hour may stand behind its minutes: `30분에`.
+    let m = say.iter().flat_map(|w| &w.particles).filter_map(|p| m.strip_suffix(p)).min_by_key(|t| t.len()).unwrap_or(m);
     if ["半", "반"].contains(&m) {
         return Some(30);
     }
@@ -607,9 +613,10 @@ fn length(say: Say, text: &str) -> Option<i64> {
             // The unit after the last one goes without saying.
             "" if last_k == 3600 => 60,
             "" if last_k == 60 => 1,
-            u if has(say, |w| &w.hours, u) => 3600,
-            u if has(say, |w| &w.minutes, u) => 60,
-            u if has(say, |w| &w.seconds, u) => 1,
+            // Only letters were collected below.
+            u if spelled(say, |w| &w.hours, u) => 3600,
+            u if spelled(say, |w| &w.minutes, u) => 60,
+            u if spelled(say, |w| &w.seconds, u) => 1,
             _ => return None,
         };
         last_k = k;
@@ -751,6 +758,14 @@ mod tests {
             ("de", "Kino Sa 20 Uhr", "Kino", 2, Some(1200)),
             ("de", "Film heute Abend um 8:30", "Film", 0, Some(1230)),
             ("de", "Was tun", "Was tun", 0, None),
+            // Arabic says the time of day with the article: "3 العصر" is three in the afternoon.
+            ("ar", "اجتماع الخميس 3 العصر", "اجتماع", 7, Some(900)),
+            ("ar", "تمرين بكرة الساعة 7 الصبح", "تمرين", 1, Some(420)),
+            ("ar", "قهوة 11 الصبح", "قهوة", 0, Some(660)),
+            ("ar", "عشاء 8 بالليل", "عشاء", 0, Some(1200)),
+            ("ar", "زيارة 11 قبل الظهر", "زيارة", 0, Some(660)),
+            ("ar", "غداء 2 بعد الضهر", "غداء", 0, Some(840)),
+            ("ar", "تمرين بكرة 6 الفجر", "تمرين", 1, Some(360)),
             ("ru", "Фильм сегодня вечером в 8:30", "Фильм", 0, Some(1230)),
             ("pl", "Film dziś wieczorem o 8:30", "Film", 0, Some(1230)),
             ("fr", "Dentiste demain à 15h30", "Dentiste", 1, Some(930)),
@@ -849,6 +864,9 @@ mod tests {
             ("ko", "토요일 12시 30분 점심", "점심", 2, Some(750)),
             ("ko", "영화 오늘 밤 8시", "영화", 0, Some(1200)),
             ("ko", "내일 15:30에 치과", "치과", 1, Some(930)),
+            ("ko", "토요일 12시 30분에 점심", "점심", 2, Some(750)),
+            ("ko", "내일 오후 3시 30분에 치과", "치과", 1, Some(930)),
+            ("ko", "내일 오후 3시 반에 치과", "치과", 1, Some(930)),
             ("zh-cn", "明天下午3点看牙医", "看牙医", 1, Some(900)),
             ("zh-cn", "周六12点半午餐", "午餐", 2, Some(750)),
             ("zh-cn", "后天 15：30 开会", "开会", 2, Some(930)),
@@ -1305,6 +1323,7 @@ mod tests {
             ("minuteur 10 mn", 600),
             ("minuteur 1h 30min", 5400),
             ("计时10分钟", 600),
+            ("计时器 10", 600),
             ("计时器10分钟", 600),
             ("計時器 10 分鐘", 600),
             ("10分钟倒计时", 600),
@@ -1317,6 +1336,11 @@ mod tests {
             ("تایمر ۱ ساعت ۳۰ دقیقه", 5400),
             ("sayac 10", 600),
             ("hẹn giờ 5 phút", 300),
+            ("จับเวลา 2 ชั่วโมง", 7200),
+            ("ตั้งเวลา 1ชม. 30นาที", 5400),
+            ("টাইমার 2 ঘণ্টা", 7200),
+            ("টাইমার 30 সেকেন্ড", 30),
+            ("टाइमर 2 घण्टे", 7200),
             ("timer 1:30:00", 5400),
             ("timer", 0),
             ("timers 10", 0),

@@ -1,6 +1,7 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
 pub mod clips;
+pub mod clock;
 pub mod home;
 pub mod marks;
 pub mod menu;
@@ -59,6 +60,7 @@ pub mod topic {
 pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
+        What::Desktop => tr("Show desktop").into(),
         What::Home => tr("Home").into(),
         What::Player => tr("Music").into(),
         What::StartFolder(_) => st.start_folder().map_or_else(|| tr("Folder").into(), |f| f.name.clone()),
@@ -88,12 +90,12 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+pub fn topics(st: &State, w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD | WEATHER,
-        What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
+        What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD | if st.cfg.status.tray { TRAY | ICONS } else { 0 },
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Desktops) => APPS,
@@ -112,7 +114,7 @@ pub fn topics(w: &What) -> u32 {
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
         What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
-        What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
+        What::Calendar => AGENDA | CLOCK | LISTS | NOTES | ICONS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
@@ -122,11 +124,12 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Menu(Menu::App(_) | Menu::One(..)) => VIEW | ICONS,
         What::Menu(Menu::Keyboard) => VIEW | KEYBOARD,
         What::Menu(Menu::Fonts) => VIEW | EDIT,
         What::Menu(Menu::Desktops) => VIEW | APPS,
         What::Menu(_) => VIEW,
-        What::Tip(_) => 0,
+        What::Desktop | What::Tip(_) => 0,
         What::Note => NOTES | ICONS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | PLAYERS,
     }
@@ -137,6 +140,34 @@ pub fn topics(w: &What) -> u32 {
 pub struct Key {
     shell: String,
     content: String,
+    at: Option<Seat>,
+}
+
+/// Where something is among those one goes through: a name for all of them, whether they lie below each other, and its number.
+type Seat = (&'static str, bool, usize);
+
+fn seat(st: &State, w: &What) -> Option<Seat> {
+    Some(match w {
+        What::Home if st.tab != Tab::Lyrics => ("home", false, st.tab as usize),
+        What::Clips => ("clips", false, smooth_core::stash::Sort::ALL.iter().position(|s| *s == st.sort)?),
+        What::Quick(q) => ("quick", false, (*q != Quick::Main) as usize),
+        What::Welcome(n) => ("welcome", false, *n as usize),
+        What::Settings(p) if !settings::finding(st) => ("settings", true, Page::ALL.iter().position(|x| x == p)?),
+        _ => return None,
+    })
+}
+/// The side the new one comes from, as a step to the right and one down. Nothing where neither lies before the other.
+pub fn side(old: &Key, new: &Key, rtl: bool) -> (f32, f32) {
+    match (old.at, new.at) {
+        (Some((a, down, from)), Some((b, _, to))) if a == b && from != to => {
+            let way = if to > from { 1.0 } else { -1.0 };
+            match down {
+                true => (0.0, way),
+                false => (if rtl { -way } else { way }, 0.0),
+            }
+        }
+        _ => (0.0, 0.0),
+    }
 }
 
 /// How much of a surface a change replaces.
@@ -166,7 +197,12 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill(monitor) {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                Pill::Media => match &st.track {
+                    Some(t) if t.duration <= 0.0 => format!("live:{}", t.app),
+                    Some(t) => format!("m:{}", t.title),
+                    None => "m:".into(),
+                },
+                Pill::SteamDownload => "steam".into(),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 Pill::Hint => st.hint.as_ref().map_or(String::new(), |h| format!("h{}{}", h.what, h.how)),
@@ -200,15 +236,20 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Menu(Menu::Fonts) => ("fonts".into(), st.draft(Field::Font).into()),
         w => (format!("{w:?}"), String::new()),
     };
-    Key { shell, content }
+    Key { shell, content, at: seat(st, w) }
 }
 
 /// Size in units of the interface, before scaling.
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Desktop => {
+            let r = crate::layout::desktop_corner(st, ctx);
+            (r.w, r.h)
+        }
         What::Home => home::size(st, ctx),
         What::Player => home::player_size(st),
+        What::Calendar if st.cfg.home.clock_lists => clock::size(st, ctx),
         What::Calendar => home::month_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
@@ -237,9 +278,15 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
     t.starts_with('#').then(|| smooth_core::color::Color::parse(t)).flatten()
 }
 
+/// Whether there is glass to see. The corner only takes clicks, as on the taskbar of Windows.
+pub fn glassy(w: &What) -> bool {
+    *w != What::Desktop
+}
+
 /// Corner radius of glass of that size.
 pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
     let round = match what {
+        What::Desktop => 0.0,
         What::Island(_) => (w.min(h) / 2.0).min(24.0),
         What::Menu(_) | What::Widget(smooth_core::config::Island::Tray) => 18.0,
         What::Carried(_) => 15.0,
@@ -253,8 +300,14 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::Desktop => {
+            let label = smooth_core::i18n::tr("Show desktop");
+            let s = ui.spot(ui.p.area(), label, 0.0, Act::ShowDesktop);
+            (s.tip, s.alt) = (Some(label.into()), Act::Open(What::Menu(Menu::Bar)));
+        }
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
+        What::Calendar if ui.st.cfg.home.clock_lists => clock::draw(ui),
         What::Calendar => home::month(ui),
         What::Start => start::draw(ui),
         What::StartFolder(_) => start::folder(ui),
@@ -281,11 +334,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
 }
 
 pub use bar::singing;
+pub use clock::side as calendar_side;
 pub use home::{crowded_out, day, day_row};
 /// The scrolled part, if `draw` declared one. The area is as wide as the window onto it.
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
         What::Home | What::Player => home::body(ui),
+        What::Calendar => clock::body(ui),
         What::Start => start::body(ui),
         What::StartFolder(_) => start::folder_body(ui),
         What::Clips => clips::body(ui),
@@ -327,6 +382,15 @@ mod tests {
         assert_eq!(change(&key(&st, &What::Quick(Quick::Main), 0), &key(&st, &What::Quick(Quick::Wifi), 0)), Change::Page);
         assert_eq!(change(&key(&st, &What::Welcome(0), 0), &key(&st, &What::Welcome(1), 0)), Change::Page);
         assert_eq!(change(&home, &key(&st, &What::Settings(Page::General), 0)), Change::Page);
+        let from = |a: &Key, b: &Key| (side(a, b, false), side(a, b, true));
+        let page = |p| key(&st, &What::Settings(p), 0);
+        assert_eq!(from(&home, &todo), ((1.0, 0.0), (-1.0, 0.0)));
+        assert_eq!(from(&todo, &home), ((-1.0, 0.0), (1.0, 0.0)));
+        assert_eq!(from(&page(Page::General), &page(Page::Look)), ((0.0, 1.0), (0.0, 1.0)));
+        assert_eq!(side(&key(&st, &What::Quick(Quick::Wifi), 0), &key(&st, &What::Quick(Quick::Main), 0), false), (-1.0, 0.0));
+        for (a, b) in [(&home, &page(Page::Look)), (&home, &home), (&start, &home)] {
+            assert_eq!(side(a, b, false), (0.0, 0.0), "not beside each other");
+        }
         let tip = |t: &str| What::Tip(t.into());
         assert_eq!(change(&key(&st, &tip("12 MB/s"), 0), &key(&st, &tip("13 MB/s"), 0)), Change::InPlace);
         assert!(flows(&tip("#ff0000"), &tip("#ff0011")) && !flows(&tip("One icon"), &tip("Another")));
@@ -342,5 +406,39 @@ mod tests {
         assert_eq!((change(&plain, &words), change(&words, &pill(&st, 1))), (Change::Content, Change::Content));
         st.track.as_mut().unwrap().position = 1.5;
         assert_eq!(change(&words, &pill(&st, 2)), Change::InPlace);
+    }
+
+    #[test]
+    fn live_media_updates_in_place() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let pill = |st: &State| key(st, &What::Island(smooth_core::config::Island::Pill), 0);
+
+        let mut track = crate::state::tests::track("Chrome", true);
+        track.duration = 0.0;
+        track.title = "Meet - abc".into();
+        st.track = Some(track);
+        let live_a = pill(&st);
+
+        st.track.as_mut().unwrap().title = "Meet - abc (muted)".into();
+        let live_b = pill(&st);
+        assert_eq!(change(&live_a, &live_b), Change::InPlace);
+
+        st.track.as_mut().unwrap().app = "Discord".into();
+        let other_live = pill(&st);
+        assert_eq!(change(&live_b, &other_live), Change::Page);
+
+        st.track.as_mut().unwrap().duration = 200.0;
+        let finite_a = pill(&st);
+        assert_eq!(change(&other_live, &finite_a), Change::Page);
+
+        st.track.as_mut().unwrap().title = "Northern Lights".into();
+        let finite_b = pill(&st);
+        assert_eq!(change(&finite_a, &finite_b), Change::Page);
+
+        st.track = None;
+        let ended = pill(&st);
+        assert_eq!(change(&finite_b, &ended), Change::Page);
+        assert_eq!(change(&live_b, &ended), Change::Page);
     }
 }

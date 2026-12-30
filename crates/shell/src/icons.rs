@@ -1,4 +1,5 @@
 //! Where pictures come from. A key is an app id, a path, or one of these prefixes.
+use smooth_core::jumps;
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, image, vault, wins};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
@@ -35,6 +36,12 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
+    }
+    if let Some(end) = jumps::read_kind(key) {
+        return apps::kind_icon(end);
+    }
+    if let Some(i) = jumps::Icon::read(key) {
+        return smooth_platform::jumps::icon(&i, SIZE.load(Relaxed).min(64), LIGHT.load(Relaxed));
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

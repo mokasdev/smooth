@@ -36,6 +36,7 @@ pub mod g {
     pub const PIN: char = '\u{E718}';
     pub const UNPIN: char = '\u{E77A}';
     pub const CLOSE: char = '\u{E711}';
+    pub const MINUS: char = '\u{E738}';
     pub const CHECK: char = '\u{E73E}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
@@ -203,6 +204,8 @@ const BADGE: Color = smooth_core::color::rgb(0xd92d3a);
 #[derive(Clone)]
 pub enum Drawn {
     Icon(Rc<Bitmap>, f32),
+    /// The icon of an app with several windows: once more behind itself, like a second card.
+    Stack(Rc<Bitmap>),
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
@@ -223,6 +226,7 @@ impl PartialEq for Drawn {
     fn eq(&self, o: &Self) -> bool {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
+            (Drawn::Stack(a), Drawn::Stack(b)) => Rc::ptr_eq(a, b),
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
             (Drawn::Label(a, aw, ac), Drawn::Label(b, bw, bc)) => a == b && aw == bw && ac == bc,
@@ -269,6 +273,8 @@ pub struct Out {
     pub body: Option<(Rect, f32)>,
     /// The same for the list of the day.
     pub day: Option<(Rect, f32)>,
+    /// And for a second list next to the first.
+    pub side: Option<(Rect, f32)>,
     /// Where the wheel turns the leaves of the calendar.
     pub leaves: Option<Rect>,
     pub caret: Option<Rect>,
@@ -299,7 +305,7 @@ impl Out {
         self.thumbs.iter_mut().for_each(|t| flip(&mut t.1));
         self.edits.iter_mut().for_each(|e| flip(&mut e.1));
         self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).for_each(flip);
-        self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
+        self.body.iter_mut().chain(&mut self.day).chain(&mut self.side).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
         if let Some(l) = &mut self.lyric {
@@ -600,16 +606,31 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     /// Who a notification is from: their picture with the app in the corner, or just the app.
     pub fn sender(&self, n: &smooth_platform::notify::Note, r: Rect) {
-        let app = if n.aumid.is_empty() { IconRef::Glyph(g::BELL) } else { IconRef::App(self.st.sender(n)) };
+        let draw = |r: Rect| {
+            if !self.p.sees(r) {
+                return;
+            }
+            if n.aumid.is_empty() {
+                return self.p.icon(g::BELL, r, r.h * 0.56, self.c.text);
+            }
+            let k = self.st.sender(n);
+            match self.st.app_icon(&k) {
+                Some(b) => self.p.image_fit(&b, r, 1.0),
+                None => {
+                    let name = if n.app.is_empty() { self.st.app_name(&k) } else { n.app.clone() };
+                    letter(self.p, &self.c, &name, r)
+                }
+            }
+        };
         match n.face.as_ref().filter(|_| self.p.sees(r)).and_then(|f| Some((self.st.icon(&format!("{}{}", crate::icons::FACE, f.path))?, f.round))) {
             Some((b, round)) => {
                 self.p.image(&b, r, if round { r.h / 2.0 } else { r.h * 0.26 }, 1.0);
                 if !n.aumid.is_empty() {
                     let s = (r.h * 0.5).round();
-                    self.picture(&app, rect(r.right() - s + 3.0, r.bottom() - s + 3.0, s, s));
+                    draw(rect(r.right() - s + 3.0, r.bottom() - s + 3.0, s, s));
                 }
             }
-            None => self.picture(&app, r),
+            None => draw(r),
         }
     }
     pub fn empty(&self, r: Rect, glyph: char, title: &str, sub: &str) {
@@ -640,6 +661,11 @@ pub fn letter(p: &Painter, c: &Palette, name: &str, r: Rect) {
 pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
     match d {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
+        Drawn::Stack(b) => {
+            let s = r.w * 0.86;
+            p.image_fit(b, rect(r.right() - s, r.y, s, s), 0.45);
+            p.image_fit(b, rect(r.x, r.bottom() - s, s, s), 1.0);
+        }
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
         Drawn::Label(text, weight, color) => p.text(text, r, Ui::style(12.5, *weight, *color, Align::Left)),
